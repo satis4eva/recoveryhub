@@ -260,6 +260,18 @@ const T = {
       created_at BIGINT NOT NULL`,
     idx: ['incident_id', 'company_id', 'issue_date'],
   },
+  gateways: {
+    cols: `
+      owner_type VARCHAR(20) NOT NULL,
+      owner_id INT NOT NULL,
+      provider VARCHAR(30) NOT NULL,
+      mode VARCHAR(10) NOT NULL DEFAULT 'test',
+      secret_enc TEXT NOT NULL,
+      public_info TEXT NOT NULL,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL`,
+    idx: ['owner_id'],
+  },
   settings: {
     cols: `
       name VARCHAR(80) NOT NULL UNIQUE,

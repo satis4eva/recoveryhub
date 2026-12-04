@@ -38,11 +38,13 @@ async function refresh() {
     }
     if (S.ctab === 'reports') S.data.report = await api('GET', `/api/reports?${repQuery()}`);
     if (S.ctab === 'settings') S.data.settings = await api('GET', '/api/settings');
+    if (['settings', 'incidents'].includes(S.ctab)) S.data.gateways = (await api('GET', '/api/gateways')).gateways;
   } else if (S.user.role === 'company') {
     if (S.ptab === 'alerts') S.data.alerts = await api('GET', '/api/portal/alerts');
     if (S.ptab === 'jobs') S.data.jobs = await api('GET', '/api/portal/jobs');
     if (S.ptab === 'fleet') { S.data.fleet = await api('GET', '/api/portal/fleet'); S.data.me = await api('GET', '/api/portal/company'); }
     if (S.ptab === 'invoices') S.data.myInvoices = await api('GET', '/api/portal/invoices');
+    if (['fleet', 'jobs'].includes(S.ptab)) S.data.gateways = (await api('GET', '/api/gateways')).gateways;
   } else if (S.user.role === 'driver') {
     S.data.job = (await api('GET', '/api/driver/job')).job;
     syncGps();
@@ -93,6 +95,22 @@ function vLogin() {
 
 const hostOf = u => { try { return new URL(u).host; } catch { return u; } };
 
+// Payment gateway buttons. Keys can be saved now; automatic links switch on once each provider's API is connected.
+function gatewaysCard(title) {
+  const gs = S.data.gateways;
+  if (!gs) return '';
+  return `<div class="card"><div class="ch"><h3>${title}</h3></div><p class="mut sm" style="margin-top:0">Connect a provider to create payment links with the exact amount and confirm payments automatically. You can save your keys now; automatic links start once the provider’s API connection is switched on. Until then, saved and pasted links work as usual.</p>
+  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px">${gs.map(g => `<div class="sigb"><div class="row"><b style="font-size:1.1rem">${h(g.name)}</b>${g.connected ? `<span class="tag ok">${g.mode === 'live' ? 'Live' : 'Test'}</span>` : '<span class="tag">Not connected</span>'}</div>
+    ${g.connected ? `<p class="mut sm" style="margin:6px 0">${g.fields.filter(f => !f.secret).map(f => `${h(f.label)}: ${h(f.saved)}`).join('<br>') || 'Keys saved'}<br>Updated ${dt(g.updatedAt)}</p>` : '<p class="mut sm" style="margin:6px 0">Not connected yet</p>'}
+    <div class="acts"><button class="btn sm ${g.connected ? '' : 'pri'}" data-a="gwOpen" data-p="${g.id}">${g.connected ? 'Edit keys' : `Connect ${h(g.name)}`}</button>${g.connected ? `<button class="btn sm danger" data-a="gwOff" data-p="${g.id}">Disconnect</button>` : ''}</div></div>`).join('')}</div></div>`;
+}
+
+function gatewayButtons(ctx) {
+  const on = (S.data.gateways || []).filter(g => g.connected);
+  if (!on.length) return `<p class="mut sm">Want links with the exact amount? Connect a payment gateway ${ctx === 'control' ? 'under Settings' : 'under Vehicles and drivers'}.</p>`;
+  return `<div class="acts" style="margin:6px 0">${on.map(g => `<button class="btn sm" data-a="gwLink" data-p="${g.id}"><i class="ti ti-link"></i> Create link with ${h(g.name)}</button>`).join('')}</div>`;
+}
+
 // Customer payment card for the control room (ctx 'control') or the recovery company (ctx 'company').
 function custPayCard(j, ctx) {
   if (j.status === 'cancelled') return '';
@@ -113,6 +131,7 @@ function custPayCard(j, ctx) {
     if (iCollect && !paid) {
       body += `<form class="form" data-f="paylink" data-v="${j.id}" data-ctx="${ctx}"><div class="g4"><label style="grid-column:span 2">Payment link (leave blank to use your saved link)<input name="link" type="url" placeholder="https://…"></label>
         <label>Amount (£)<input name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" value="${p.amount ?? (due || '')}" required></label><label>&nbsp;<button class="btn pri" style="width:100%"><i class="ti ti-send"></i> ${p.sentAt ? 'Resend link' : 'Send link'}</button></label></div></form>
+        ${gatewayButtons(ctx)}
         <form class="form" data-f="payrecv" data-v="${j.id}" data-ctx="${ctx}" style="margin-top:8px"><div class="g4"><label style="grid-column:span 3">Payment received? Enter the reference from your payment provider<input name="ref" required maxlength="120" placeholder="ch_3PQ…"></label><label>&nbsp;<button class="btn" style="width:100%">Mark as received</button></label></div></form>`;
     }
   } else if (p?.collector === 'none') body += '<p class="mut sm">No charge to the customer on this job.</p>';
@@ -371,7 +390,7 @@ function cSettings() {
   <div class="g2"><label>Payment terms (days)<input name="paymentTermsDays" type="number" min="0" max="365" required value="${h(st.paymentTermsDays)}"></label><label>VAT rate (%)<input name="vatRate" type="number" min="0" max="100" step="0.5" required value="${h(st.vatRate)}"></label></div></div>
   <label>Your payment link (sent to customers when the control room collects)<input name="clientPayLink" type="url" value="${h(st.clientPayLink || '')}" placeholder="https://buy.stripe.com/…  or your DPayments link"></label>
   <label>Self-billing wording on invoices<textarea name="invoiceNote" rows="3">${h(st.invoiceNote)}</textarea></label>
-  <p class="mut sm">Self-billing needs a written agreement with each recovery company, and HMRC has rules on what the invoice must say. Check the wording with your accountant.</p><div><button class="btn pri">Save billing details</button></div></form>`;
+  <p class="mut sm">Self-billing needs a written agreement with each recovery company, and HMRC has rules on what the invoice must say. Check the wording with your accountant.</p><div><button class="btn pri">Save billing details</button></div></form>${gatewaysCard('Your payment gateways')}`;
 }
 
 // ---------- recovery company portal ----------
@@ -439,7 +458,7 @@ function pFleet() {
   <p class="mut sm">Each driver gets their own login and sees only the jobs assigned to them.</p></div></div>
   <form class="card form" data-f="codetails"><h3>Company details for invoices</h3><p class="mut sm">These appear on the self-billed invoices the control room issues to you. VAT is added only if you give a VAT number.</p>
   <div class="g2"><label>Business address<textarea name="address" rows="2">${h(S.data.me?.address || '')}</textarea></label><label>VAT number (leave blank if not VAT registered)<input name="vatNumber" value="${h(S.data.me?.vatNumber || '')}" placeholder="GB123456789"></label>
-  <label style="grid-column:1/-1">Your payment link (used when the control room asks you to collect from the customer)<input name="payLink" type="url" value="${h(S.data.me?.payLink || '')}" placeholder="https://buy.stripe.com/…  or your SumUp, Square or DPayments link"></label></div>${S.data.me?.payLinkDisabled ? '<div class="note bad sm">The control room has switched off payment links for your company. Contact them.</div>' : ''}<div><button class="btn">Save details</button></div></form>`;
+  <label style="grid-column:1/-1">Your payment link (used when the control room asks you to collect from the customer)<input name="payLink" type="url" value="${h(S.data.me?.payLink || '')}" placeholder="https://buy.stripe.com/…  or your SumUp, Square or DPayments link"></label></div>${S.data.me?.payLinkDisabled ? '<div class="note bad sm">The control room has switched off payment links for your company. Contact them.</div>' : ''}<div><button class="btn">Save details</button></div></form>${gatewaysCard('Your payment gateway')}`;
 }
 
 // ---------- driver app ----------
@@ -578,6 +597,14 @@ function vModal() {
     <label style="margin-top:8px">Personal items left in the vehicle<input id="dit" value="${h(d.items || '')}" placeholder="Child seat, laptop bag"></label><label style="margin-top:8px">Notes<textarea id="dn" rows="2" placeholder="Old dent on offside rear door, about 5 cm">${h(d.notes || '')}</textarea></label>
     <p class="err" id="derr"></p><div class="acts"><button class="btn pri" data-a="savedmg">Save damage sheet</button><button class="btn" data-a="close">Cancel</button></div></div>`;
   }
+  if (m.kind === 'gateway') {
+    const g = (S.data.gateways || []).find(x => x.id === m.p);
+    return `<form class="mbox form" data-f="gateway" data-p="${h(g.id)}"><h3>${g.connected ? 'Edit' : 'Connect'} ${h(g.name)}</h3>
+    <p class="mut sm">Get these from your ${h(g.name)} dashboard. Keys are stored encrypted and never shown again in full. ${g.connected ? 'Leave a field blank to keep the saved value.' : ''}</p>
+    <label>Mode<select name="mode"><option value="test" ${g.mode !== 'live' ? 'selected' : ''}>Test (no real money)</option><option value="live" ${g.mode === 'live' ? 'selected' : ''}>Live</option></select></label>
+    ${g.fields.map(f => `<label>${h(f.label)}<input name="f_${h(f.key)}" ${f.secret ? 'type="password" autocomplete="new-password"' : 'autocomplete="off"'} ${g.connected ? `placeholder="${h(f.saved)}"` : 'required'}></label>`).join('')}
+    <p class="err" id="rerr"></p><div class="acts"><button class="btn pri">Save ${h(g.name)} keys</button><button class="btn" type="button" data-a="close">Cancel</button></div></form>`;
+  }
   if (m.kind === 'password') {
     return `<form class="mbox form" data-f="password"><h3>${m.forced ? 'Set your own password' : 'Change password'}</h3>${m.forced ? '<p class="sm">You logged in with a temporary password. Choose your own to carry on.</p>' : ''}
     <label>Current password<input name="current" type="password" autocomplete="current-password" required></label><label>New password (at least 10 characters)<input name="next" type="password" autocomplete="new-password" minlength="10" required></label>
@@ -609,6 +636,9 @@ async function setPin(lat, lng) {
 }
 
 const A = {
+  gwOpen: d => { S.modal = { kind: 'gateway', p: d.p }; render(); },
+  gwOff: d => busy(async () => { await api('POST', `/api/gateways/${d.p}/disconnect`); toast('Disconnected'); await reload(); }),
+  gwLink: d => busy(async () => { await api('POST', `/api/gateways/${d.p}/create-link`); }),
   plDisable: d => busy(async () => { await api('POST', `/api/companies/${d.v}/paylink-disabled`, { disabled: d.on === '1' }); toast(d.on === '1' ? 'Payment link switched off' : 'Payment link switched on'); await reload(); }),
   makeInv: d => busy(async () => { const r = await api('POST', `/api/incidents/${d.v}/invoice`); toast(`Invoice ${r.number} created`); await reload(); }),
   bulkInv: () => busy(async () => {
@@ -750,6 +780,12 @@ const A = {
 };
 
 const F = {
+  gateway: async (f, v, fd) => busy(async () => {
+    const fields = {};
+    for (const [k, val] of fd.entries()) if (k.startsWith('f_') && String(val).trim()) fields[k.slice(2)] = String(val).trim();
+    await api('POST', `/api/gateways/${f.dataset.p}`, { mode: v('mode'), fields });
+    S.modal = null; toast('Keys saved'); await reload();
+  }, '#rerr'),
   collector: async (f, v) => busy(async () => {
     if (!v('collector')) throw new Error('Choose who collects payment');
     await api('POST', `/api/incidents/${f.dataset.v}/collector`, { collector: v('collector'), amount: v('amount') });

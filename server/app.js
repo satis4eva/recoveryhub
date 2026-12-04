@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { router } from './routes.js';
 import './billing.js';
+import './gateways.js';
 import { HttpError, readJson, sendJson, serveStatic, sendHtmlFile } from './http.js';
 import { uploadRoot } from './services/files.js';
 

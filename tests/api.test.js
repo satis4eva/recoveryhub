@@ -313,3 +313,27 @@ test('customer payment links: collector per job, own links, received with refere
   assert.equal(rep.summary.customerCollectedByCompanies, 108);
   assert.equal(rep.jobs.find(j => j.id === inc.id).collector, 'company');
 });
+
+test('payment gateway connections: encrypted, masked, per owner', async () => {
+  const g0 = await ok(api('GET', '/api/gateways', null, S.admin));
+  assert.deepEqual(g0.gateways.map(g => g.id), ['dpayments', 'stripe', 'sumup', 'square', 'paypal']);
+  assert.equal((await api('POST', '/api/gateways/stripe', { fields: { secretKey: 'sk_test_123456' } }, S.admin)).status, 400, 'all fields needed');
+  await ok(api('POST', '/api/gateways/stripe', { mode: 'test', fields: { secretKey: 'sk_test_123456', webhookSecret: 'whsec_abcdef' } }, S.admin));
+  await ok(api('POST', '/api/gateways/dpayments', { mode: 'live', fields: { merchantId: 'M-42', apiKey: 'key-9999', apiSecret: 'sec-8888' } }, S.company));
+  const g1 = await ok(api('GET', '/api/gateways', null, S.admin));
+  const stripe = g1.gateways.find(g => g.id === 'stripe');
+  assert.equal(stripe.connected, true);
+  assert.equal(stripe.fields[0].saved, '••••3456', 'secret masked');
+  assert.equal(g1.gateways.find(g => g.id === 'dpayments').connected, false, 'company gateway not visible to control room');
+  const raw = await db.get("SELECT secret_enc FROM gateways WHERE provider = 'stripe'");
+  assert.ok(!raw.secret_enc.includes('sk_test'), 'stored encrypted');
+  const gc = await ok(api('GET', '/api/gateways', null, S.company));
+  assert.equal(gc.gateways.find(g => g.id === 'dpayments').fields[0].saved, 'M-42');
+  // keep existing secrets when fields are left blank
+  await ok(api('POST', '/api/gateways/stripe', { mode: 'live', fields: {} }, S.admin));
+  assert.equal((await api('POST', '/api/gateways/stripe/create-link', {}, S.admin)).status, 501);
+  assert.equal((await api('POST', '/api/gateways/sumup/create-link', {}, S.admin)).status, 409);
+  await ok(api('POST', '/api/gateways/stripe/disconnect', {}, S.admin));
+  assert.equal((await ok(api('GET', '/api/gateways', null, S.admin))).gateways.find(g => g.id === 'stripe').connected, false);
+  assert.equal((await api('GET', '/api/gateways', null, S.driver)).status, 403);
+});
