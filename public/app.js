@@ -5,7 +5,10 @@ import {
   damageCard, cap, sigBox, sigBlock, noteList, notesCard, changesBlock, logBlock, steps, etaChip, mapSpec,
 } from './ui.js';
 
-const S = { cfg: null, user: null, link: null, data: {}, sel: null, ctab: 'incidents', ptab: 'alerts', sort: 'price', modal: null, busy: false, creds: null, taxi: null, geoMsg: '', otp: null };
+const SCALES = [0.9, 1, 1.15, 1.3, 1.5];
+const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } } };
+const savedScale = Number(store.get('rh_scale'));
+const S = { scale: SCALES.includes(savedScale) ? savedScale : 1, cfg: null, user: null, link: null, data: {}, sel: null, ctab: 'incidents', ptab: 'alerts', sort: 'price', modal: null, busy: false, creds: null, taxi: null, geoMsg: '', otp: null };
 let MAPS = {};
 const path = location.pathname.split('/').filter(Boolean);
 const linkKind = { q: 'alert', c: 'customer', s: 'site' }[path[0]];
@@ -55,10 +58,17 @@ function safeRender() {
   render();
 }
 
+const isNight = () => (document.documentElement.dataset.theme ? document.documentElement.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches);
+function displayControls() {
+  const night = isNight();
+  return `<div class="disp" role="group" aria-label="Display settings"><button data-a="fs" data-v="-1" aria-label="Smaller text" ${S.scale === SCALES[0] ? 'disabled' : ''}>A−</button><span class="lvl" aria-live="polite">${Math.round(S.scale * 100)}%</span><button data-a="fs" data-v="1" aria-label="Bigger text" ${S.scale === SCALES.at(-1) ? 'disabled' : ''}>A+</button>
+  <button data-a="theme" aria-label="${night ? 'Switch to day mode' : 'Switch to night mode'}"><i class="ti ti-${night ? 'sun' : 'moon'}" aria-hidden="true"></i> ${night ? 'Day' : 'Night'}</button></div>`;
+}
+
 function vTop() {
   if (sheetMode) return '';
-  const right = S.user ? `<div class="who-bar"><span>${h(S.user.name)}${S.user.companyName ? ' · ' + h(S.user.companyName) : ''}</span><button data-a="pw">Change password</button><button data-a="logout">Log out</button></div>`
-    : linkToken ? `<div class="who-bar">${{ alert: 'Job alert', customer: 'Your recovery', site: 'Drop-off confirmation' }[linkKind]}</div>` : '';
+  const right = S.user ? `<div class="who-bar">${displayControls()}<span>${h(S.user.name)}${S.user.companyName ? ' · ' + h(S.user.companyName) : ''}</span><button data-a="pw">Change password</button><button data-a="logout">Log out</button></div>`
+    : `<div class="who-bar">${displayControls()}${linkToken ? `<span>${{ alert: 'Job alert', customer: 'Your recovery', site: 'Drop-off confirmation' }[linkKind]}</span>` : ''}</div>`;
   return `<div class="brand"><b>Recovery<span>Hub</span></b>${right}</div>`;
 }
 
@@ -434,6 +444,19 @@ async function setPin(lat, lng) {
 }
 
 const A = {
+  fs: d => {
+    const i = Math.max(0, Math.min(SCALES.length - 1, SCALES.indexOf(S.scale) + Number(d.v)));
+    S.scale = SCALES[i];
+    document.documentElement.style.setProperty('--scale', S.scale);
+    store.set('rh_scale', S.scale);
+    render();
+  },
+  theme: () => {
+    const next = isNight() ? 'light' : 'dark';
+    document.documentElement.dataset.theme = next;
+    store.set('rh_theme', next);
+    render();
+  },
   logout: () => { setToken(null); location.href = '/'; },
   pw: () => { S.modal = { kind: 'password' }; render(); },
   close: () => { S.modal = null; render(); },
