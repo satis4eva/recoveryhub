@@ -216,7 +216,7 @@ router.get('/api/companies', control(async () => {
     FROM companies c ORDER BY c.name`);
   return rows.map(c => ({
     id: c.id, name: c.name, area: c.area, phone: c.phone, alertChannel: c.alert_channel, docsValid: !!c.docs_valid,
-    docsExpiry: c.docs_expiry, address: c.address, vatNumber: c.vat_number, rating: c.rating, active: !!c.active, trucks: Number(c.trucks), drivers: Number(c.drivers), login: c.login, loginEmail: c.login_email,
+    docsExpiry: c.docs_expiry, address: c.address, vatNumber: c.vat_number, payLink: c.pay_link, payLinkDisabled: !!c.pay_link_disabled, rating: c.rating, active: !!c.active, trucks: Number(c.trucks), drivers: Number(c.drivers), login: c.login, loginEmail: c.login_email,
   }));
 }));
 

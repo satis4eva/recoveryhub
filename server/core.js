@@ -77,6 +77,14 @@ export async function detail(inc, viewer) {
     etaMin: inc.eta_min, etaAt: inc.eta_at,
   };
   if (seesCustomer) out.customer = { name: inc.cust_name, phone: inc.cust_phone };
+  if (inc.pay_collector) {
+    const linkHost = inc.pay_link ? (() => { try { return new URL(inc.pay_link).host; } catch { return null; } })() : null;
+    out.payment = {
+      collector: inc.pay_collector, amount: num(inc.pay_amount), status: inc.pay_status || 'unpaid', sentAt: inc.pay_link_sent_at,
+      link: inc.pay_link_sent_at ? inc.pay_link : null, linkHost, paidAt: inc.pay_paid_at,
+      ref: viewer.kind === 'customer' ? undefined : inc.pay_ref, markedBy: viewer.kind === 'customer' ? undefined : inc.pay_marked_by,
+    };
+  }
   if (viewer.kind === 'customer') out.customer = { name: inc.cust_name };
 
   const photos = await db.all('SELECT * FROM photos WHERE incident_id = ? ORDER BY id', [id]);
@@ -136,6 +144,11 @@ export async function detail(inc, viewer) {
     }));
     out.links = { customer: link.customer(inc.customer_token), site: link.site(inc.site_token) };
     out.dropPhone = inc.drop_phone;
+  }
+
+  if (out.payment) {
+    if (out.payment.collector === 'company') out.payment.payee = out.company?.name || 'the recovery company';
+    else if (out.payment.collector === 'client') out.payment.payee = (await db.get("SELECT value FROM settings WHERE name = 'billName'"))?.value || config.appName;
   }
 
   if (viewer.kind === 'company' || viewer.kind === 'alert') {

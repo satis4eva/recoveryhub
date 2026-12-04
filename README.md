@@ -20,6 +20,14 @@ Vehicle recovery dispatch platform. A control room logs breakdowns and accidents
 - Billing details (client name, address, VAT number, payment terms, VAT rate, self-billing wording) under Settings. Self-billing needs a written agreement with each recovery company; check the invoice wording with an accountant.
 - Quote prices exclude VAT.
 
+**Customer payments (payment links)**
+
+- On each job the control room chooses who collects from the customer: the control room, the recovery company, or no charge.
+- The control room saves its own payment link under Settings; each recovery company saves its own in its portal (Stripe, SumUp, Square, DPayments or any https link). The collector sends the link with the amount, or pastes a link made for that job. Money goes straight to the collector and never through RecoveryHub.
+- The customer gets a text and a Pay now button on their tracking page showing the amount, the payee and the payment site. Only https links are accepted, and the control room can switch off a company's link.
+- The collector marks the payment received with the provider's reference. Jobs paid to the recovery company by the customer are left out of the self-billed invoices, and the report shows who collected what.
+- Next step: connect Stripe or DPayments by API so links carry the exact amount and confirm payment automatically.
+
 Rules enforced on the server: the vehicle can't be loaded without a damage sheet, a collection signature (or flagged reason) and confirmed passengers; the damage sheet locks once collection is signed or flagged; delivery needs a note first; photos, notes, signatures and the audit log can be added to but never edited or deleted; companies with expired documents can quote but can't be awarded; customer details are hidden from companies until they're awarded.
 
 ## Stack

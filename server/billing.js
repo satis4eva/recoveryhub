@@ -7,6 +7,7 @@ import { now, audit, getIncident, getCompany, num, clean } from './core.js';
 
 const DEFAULTS = {
   billName: '', billAddress: '', billVat: '', paymentTermsDays: '30', vatRate: '20',
+  clientPayLink: '',
   invoiceNote: 'This is a self-billed invoice issued under the self-billing agreement between the parties. The VAT shown is your output tax due to HMRC.',
 };
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
@@ -41,6 +42,7 @@ const INV_SELECT = `SELECT v.*, i.ref, c.name AS company_name FROM invoices v
 async function whyNotInvoiceable(inc) {
   if (inc.status !== 'delivered') return 'Only delivered jobs can be invoiced';
   if (!inc.company_id) return 'No recovery company on this job';
+  if (inc.pay_collector === 'company') return 'The recovery company collects payment from the customer, so no self-billed invoice is needed';
   if (await db.get("SELECT id FROM invoices WHERE incident_id = ? AND status <> 'void'", [inc.id])) return 'This job already has an invoice';
   if (await db.get("SELECT id FROM changes WHERE incident_id = ? AND status = 'pending'", [inc.id])) return 'Approve or reject the pending change requests first';
   return null;
@@ -96,6 +98,7 @@ router.post('/api/settings', control(async ({ body, user }) => {
   await setSetting('paymentTermsDays', String(terms));
   await setSetting('vatRate', String(rate));
   await setSetting('invoiceNote', clean.text(body.invoiceNote) || DEFAULTS.invoiceNote);
+  await setSetting('clientPayLink', checkPayLink(body.clientPayLink) || '');
   await audit(null, user.name, 'Updated billing settings');
   return getSettings();
 }));
@@ -110,12 +113,14 @@ router.post('/api/companies/:id/details', control(async ({ params, body, user })
 
 router.get('/api/portal/company', company(async ({ user }) => {
   const co = await getCompany(user.companyId);
-  return { name: co.name, address: co.address, vatNumber: co.vat_number, phone: co.phone };
+  return { name: co.name, address: co.address, vatNumber: co.vat_number, phone: co.phone, payLink: co.pay_link, payLinkDisabled: !!co.pay_link_disabled };
 }));
 
 router.post('/api/portal/company', company(async ({ body, user }) => {
-  await update('companies', user.companyId, { address: clean.str(body.address), vat_number: clean.str(body.vatNumber, 40) });
-  await audit(null, user.name, 'Updated company invoice details');
+  const row = { address: clean.str(body.address), vat_number: clean.str(body.vatNumber, 40) };
+  if (body.payLink !== undefined) row.pay_link = checkPayLink(body.payLink);
+  await update('companies', user.companyId, row);
+  await audit(null, user.name, 'Updated company details');
   return { ok: true };
 }));
 
@@ -126,7 +131,7 @@ router.post('/api/invoices/bulk', control(async ({ user }) => {
   const st = await getSettings();
   if (!st.billName || !st.billAddress) fail(409, 'Add your billing details under Settings first');
   const rows = await db.all(
-    `SELECT i.* FROM incidents i WHERE i.status = 'delivered' AND i.company_id IS NOT NULL
+    `SELECT i.* FROM incidents i WHERE i.status = 'delivered' AND i.company_id IS NOT NULL AND (i.pay_collector IS NULL OR i.pay_collector <> 'company')
      AND NOT EXISTS (SELECT 1 FROM invoices v WHERE v.incident_id = i.id AND v.status <> 'void') ORDER BY i.id`);
   const created = [];
   const skipped = [];
@@ -148,7 +153,7 @@ router.get('/api/invoices', control(async ({ query }) => {
   if (query.to) { where.push('v.issue_date < ?'); p.push(Number(query.to)); }
   const rows = await db.all(`${INV_SELECT}${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY v.id DESC LIMIT 500`, p);
   const ready = await db.get(
-    `SELECT COUNT(*) AS n FROM incidents i WHERE i.status = 'delivered' AND i.company_id IS NOT NULL
+    `SELECT COUNT(*) AS n FROM incidents i WHERE i.status = 'delivered' AND i.company_id IS NOT NULL AND (i.pay_collector IS NULL OR i.pay_collector <> 'company')
      AND NOT EXISTS (SELECT 1 FROM invoices v WHERE v.incident_id = i.id AND v.status <> 'void')`);
   return { invoices: rows.map(invoiceOut), readyToInvoice: Number(ready.n) };
 }));
@@ -210,7 +215,7 @@ router.get('/api/reports', control(async ({ query }) => {
   if (query.companyId) { where.push('i.company_id = ?'); p.push(Number(query.companyId)); }
   if (query.status) { where.push('i.status = ?'); p.push(String(query.status)); }
   const rows = await db.all(
-    `SELECT i.id, i.ref, i.type, i.status, i.reg, i.make, i.pickup_addr, i.drop_addr, i.price, i.paid_at, i.created_at, i.company_id,
+    `SELECT i.id, i.ref, i.type, i.status, i.reg, i.make, i.pickup_addr, i.drop_addr, i.price, i.paid_at, i.created_at, i.company_id, i.pay_collector, i.pay_amount, i.pay_status, i.pay_ref,
        c.name AS company,
        (SELECT COALESCE(SUM(ch.amount), 0) FROM changes ch WHERE ch.incident_id = i.id AND ch.status = 'approved') AS extras,
        (SELECT v.number FROM invoices v WHERE v.incident_id = i.id AND v.status <> 'void' ORDER BY v.id DESC LIMIT 1) AS invoice_number,
@@ -226,8 +231,9 @@ router.get('/api/reports', control(async ({ query }) => {
     return {
       id: r.id, ref: r.ref, createdAt: r.created_at, month: monthKey(r.created_at), type: r.type, status: r.status, reg: r.reg, make: r.make,
       pickup: r.pickup_addr, drop: r.drop_addr, company: r.company || null, companyId: r.company_id,
-      price: r.price == null ? null : price, extras, total: delivered ? r2(price + extras) : null, vat: r2(r.invoice_vat),
-      invoice: r.invoice_number, invoiceStatus: r.invoice_status, paid: !!r.paid_at,
+      price: r.price == null ? null : price, extras, total: delivered && r.pay_collector !== 'company' ? r2(price + extras) : delivered ? 0 : null, vat: r2(r.invoice_vat),
+      invoice: r.invoice_number, invoiceStatus: r.invoice_status, paid: !!r.paid_at || (r.pay_collector === 'company' && r.pay_status === 'paid'),
+      collector: r.pay_collector, customerAmount: r.pay_amount == null ? null : r2(r.pay_amount), customerPaid: r.pay_status === 'paid', customerRef: r.pay_ref,
     };
   });
   const delivered = jobs.filter(j => j.status === 'delivered');
@@ -253,12 +259,123 @@ router.get('/api/reports', control(async ({ query }) => {
       open: jobs.filter(j => !['delivered', 'cancelled'].includes(j.status)).length,
       spend: sum(delivered, 'total'), extras: sum(delivered, 'extras'), vatInvoiced: sum(delivered, 'vat'),
       paid: sum(delivered.filter(j => j.paid), 'total'), unpaid: sum(delivered.filter(j => !j.paid), 'total'),
-      notInvoiced: delivered.filter(j => !j.invoice).length,
-      averageJob: delivered.length ? r2(sum(delivered, 'total') / delivered.length) : 0,
+      notInvoiced: delivered.filter(j => !j.invoice && j.collector !== 'company').length,
+      customerCollectedByClient: r2(jobs.filter(j => j.collector === 'client' && j.customerPaid).reduce((a, j) => a + j.customerAmount, 0)),
+      customerCollectedByCompanies: r2(jobs.filter(j => j.collector === 'company' && j.customerPaid).reduce((a, j) => a + j.customerAmount, 0)),
+      customerOutstanding: r2(jobs.filter(j => ['client', 'company'].includes(j.collector) && !j.customerPaid && j.status !== 'cancelled').reduce((a, j) => a + (j.customerAmount || 0), 0)),
+      averageJob: (n => (n.length ? r2(sum(n, 'total') / n.length) : 0))(delivered.filter(j => j.collector !== 'company')),
     },
     byCompany: group(j => j.company).sort((a, b) => b.spend - a.spend),
     byType: group(j => (j.type === 'accident' ? 'Accident' : 'Breakdown')),
     byMonth: group(j => j.month).sort((a, b) => (a.name < b.name ? 1 : -1)),
     jobs,
   };
+}));
+
+// ---------- customer payment links ----------
+// The control room chooses who collects payment from the customer on each job: the client (control room),
+// the recovery company, or nobody. The collector sends its own payment link; money never passes through the platform.
+import { send } from './services/notify.js';
+import { link as links } from './core.js';
+
+export function checkPayLink(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  let u;
+  try { u = new URL(s); } catch { fail(400, 'Enter a full payment link starting with https://'); }
+  if (u.protocol !== 'https:') fail(400, 'Payment links must start with https://');
+  if (s.length > 500) fail(400, 'That payment link is too long');
+  if (u.username || u.password) fail(400, 'Payment links can’t contain a username or password');
+  return u.toString();
+}
+
+const COLLECTORS = ['client', 'company', 'none'];
+
+router.post('/api/incidents/:id/collector', control(async ({ params, body, user }) => {
+  const inc = await getIncident(params.id);
+  if (!COLLECTORS.includes(body.collector)) fail(400, 'Choose who collects payment');
+  if (inc.status === 'cancelled') fail(409, 'This job is cancelled');
+  if (inc.pay_status === 'paid') fail(409, 'The customer has already paid');
+  if (body.collector === 'company' && !inc.company_id) fail(409, 'Award the job to a recovery company first');
+  if (body.collector === 'company' && await db.get("SELECT id FROM invoices WHERE incident_id = ? AND status <> 'void'", [inc.id])) {
+    fail(409, 'Void the self-billed invoice for this job first, as the recovery company will be paid by the customer');
+  }
+  const amount = body.amount === '' || body.amount == null ? null : Number(body.amount);
+  if (amount != null && !(amount > 0 && amount < 100000)) fail(400, 'Enter a valid amount');
+  await update('incidents', inc.id, {
+    pay_collector: body.collector, pay_amount: body.collector === 'none' ? null : amount, pay_link: null, pay_link_sent_at: null,
+    pay_status: body.collector === 'none' ? null : 'unpaid', pay_ref: null, pay_paid_at: null, pay_marked_by: null, updated_at: now(),
+  });
+  const who = { client: 'the control room', company: 'the recovery company', none: 'no one (no charge to the customer)' }[body.collector];
+  await audit(inc.id, user.name, `Customer payment: collected by ${who}${amount ? `, £${r2(amount)}` : ''}`);
+  if (body.collector === 'company') {
+    const co = await getCompany(inc.company_id);
+    await send({ incidentId: inc.id, toName: co.name, toPhone: co.phone, channel: co.alert_channel, body: `${inc.ref}: please collect payment from the customer${amount ? ` (£${r2(amount)})` : ''} using your payment link in the portal.`, link: links.app() });
+  }
+  return { ok: true };
+}));
+
+async function sendPayLink(inc, { amount, link: rawLink }, defaultLink, payee, byName) {
+  if (inc.status === 'cancelled') fail(409, 'This job is cancelled');
+  if (inc.pay_status === 'paid') fail(409, 'The customer has already paid');
+  const amt = Number(amount ?? inc.pay_amount);
+  if (!(amt > 0 && amt < 100000)) fail(400, 'Enter the amount the customer should pay');
+  const url = checkPayLink(rawLink) || defaultLink;
+  if (!url) fail(400, 'Add a payment link, or save a default one first');
+  await update('incidents', inc.id, { pay_amount: amt, pay_link: url, pay_link_sent_at: now(), pay_status: 'unpaid', updated_at: now() });
+  await audit(inc.id, byName, `Payment link sent to the customer: £${r2(amt)} to ${payee} (${new URL(url).host})`);
+  await send({ incidentId: inc.id, toName: inc.cust_name, toPhone: inc.cust_phone,
+    body: `${payee}: please pay £${r2(amt).toFixed(2)} for your vehicle recovery (${inc.ref}). Pay securely here:`, link: links.customer(inc.customer_token) });
+}
+
+async function markReceived(inc, ref, byName) {
+  if (!inc.pay_collector || inc.pay_collector === 'none') fail(409, 'No customer payment is due on this job');
+  if (inc.pay_status === 'paid') fail(409, 'Already marked as paid');
+  const r = clean.str(ref, 120);
+  if (!r) fail(400, 'Enter the payment reference');
+  await update('incidents', inc.id, { pay_status: 'paid', pay_ref: r, pay_paid_at: now(), pay_marked_by: byName, updated_at: now() });
+  await audit(inc.id, byName, `Customer payment received: £${r2(inc.pay_amount)}, reference ${r}`);
+}
+
+router.post('/api/incidents/:id/paylink', control(async ({ params, body, user }) => {
+  const inc = await getIncident(params.id);
+  if (inc.pay_collector !== 'client') fail(409, 'Set the control room as the collector first');
+  const st = await getSettings();
+  await sendPayLink(inc, body, st.clientPayLink || null, st.billName || 'RecoveryHub', user.name);
+  return { ok: true };
+}));
+
+router.post('/api/incidents/:id/payment-received', control(async ({ params, body, user }) => {
+  const inc = await getIncident(params.id);
+  if (inc.pay_collector !== 'client') fail(403, 'The recovery company records this payment');
+  await markReceived(inc, body.ref, user.name);
+  return { ok: true };
+}));
+
+async function companyPayJob(user, id) {
+  const inc = await getIncident(id);
+  if (inc.company_id !== user.companyId) fail(403, 'This job isn’t assigned to your company');
+  if (inc.pay_collector !== 'company') fail(409, 'The control room hasn’t asked you to collect payment on this job');
+  return inc;
+}
+
+router.post('/api/portal/jobs/:id/paylink', company(async ({ params, body, user }) => {
+  const inc = await companyPayJob(user, params.id);
+  const co = await getCompany(user.companyId);
+  if (co.pay_link_disabled) fail(403, 'The control room has switched off payment links for your company. Contact them.');
+  await sendPayLink(inc, body, co.pay_link || null, co.name, user.name);
+  return { ok: true };
+}));
+
+router.post('/api/portal/jobs/:id/payment-received', company(async ({ params, body, user }) => {
+  await markReceived(await companyPayJob(user, params.id), body.ref, user.name);
+  return { ok: true };
+}));
+
+router.post('/api/companies/:id/paylink-disabled', control(async ({ params, body, user }) => {
+  const co = await getCompany(Number(params.id));
+  if (!co) fail(404, 'Company not found');
+  await update('companies', co.id, { pay_link_disabled: body.disabled ? 1 : 0 });
+  await audit(null, user.name, `${body.disabled ? 'Switched off' : 'Switched on'} payment links for ${co.name}`);
+  return { ok: true };
 }));

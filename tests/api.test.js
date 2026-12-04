@@ -263,3 +263,53 @@ test('self-billed invoices, statements and the jobs and spend report', async () 
   assert.equal(rep.jobs.find(j => j.id === S.inc).invoice, inv2.number);
   assert.equal((await api('GET', '/api/reports', null, S.company)).status, 403);
 });
+
+test('customer payment links: collector per job, own links, received with reference', async () => {
+  const inc = await ok(api('POST', '/api/incidents', {
+    type: 'breakdown', reg: 'PY12 PAY', pickup: 'A24 Dorking', drop: 'Home', custName: 'Pat Payer', custPhone: '07700900777',
+  }, S.admin));
+  await ok(api('POST', `/api/portal/incidents/${inc.id}/quote`, { price: 90, etaMin: 20, truckId: S.truckId }, S.company));
+  const det = await ok(api('GET', `/api/incidents/${inc.id}`, null, S.admin));
+  await ok(api('POST', `/api/incidents/${inc.id}/award`, { quoteId: det.quotes[0].id }, S.admin));
+
+  assert.equal((await api('POST', `/api/portal/jobs/${inc.id}/paylink`, { amount: 90 }, S.company)).status, 409, 'collector not chosen yet');
+  await ok(api('POST', `/api/incidents/${inc.id}/collector`, { collector: 'company', amount: 108 }, S.admin));
+  assert.equal((await api('POST', `/api/portal/jobs/${inc.id}/paylink`, {}, S.company)).status, 400, 'no link saved');
+  assert.equal((await api('POST', '/api/portal/company', { payLink: 'http://pay.example/swift' }, S.company)).status, 400, 'https only');
+  await ok(api('POST', '/api/portal/company', { address: '2 Depot Rd, Surrey', vatNumber: 'GB987654321', payLink: 'https://pay.example/swift' }, S.company));
+  assert.equal((await api('POST', `/api/incidents/${inc.id}/paylink`, { amount: 108 }, S.admin)).status, 409, 'control room is not the collector');
+  await ok(api('POST', `/api/portal/jobs/${inc.id}/paylink`, {}, S.company));
+
+  const custToken = (await db.get('SELECT customer_token FROM incidents WHERE id = ?', [inc.id])).customer_token;
+  const view = await ok(api('GET', `/api/link/${custToken}`));
+  assert.equal(view.job.payment.link, 'https://pay.example/swift');
+  assert.equal(view.job.payment.linkHost, 'pay.example');
+  assert.equal(view.job.payment.amount, 108);
+  assert.equal(view.job.payment.payee, 'Swift Recovery Ltd');
+  assert.equal(view.job.payment.ref, undefined);
+
+  await ok(api('POST', `/api/companies/${S.coId}/paylink-disabled`, { disabled: true }, S.admin));
+  assert.equal((await api('POST', `/api/portal/jobs/${inc.id}/paylink`, {}, S.company)).status, 403, 'switched off by control room');
+  await ok(api('POST', `/api/companies/${S.coId}/paylink-disabled`, { disabled: false }, S.admin));
+
+  assert.equal((await api('POST', `/api/incidents/${inc.id}/payment-received`, { ref: 'x' }, S.admin)).status, 403);
+  assert.equal((await api('POST', `/api/portal/jobs/${inc.id}/payment-received`, {}, S.company)).status, 400, 'reference required');
+  await ok(api('POST', `/api/portal/jobs/${inc.id}/payment-received`, { ref: 'ch_123' }, S.company));
+  const after = await ok(api('GET', `/api/incidents/${inc.id}`, null, S.admin));
+  assert.equal(after.payment.status, 'paid');
+  assert.equal(after.payment.ref, 'ch_123');
+  assert.equal((await api('POST', `/api/incidents/${inc.id}/collector`, { collector: 'client' }, S.admin)).status, 409, 'already paid');
+
+  // control room collects on the delivered, invoiced job
+  assert.equal((await api('POST', `/api/incidents/${S.inc}/collector`, { collector: 'company' }, S.admin)).status, 409, 'void the invoice first');
+  await ok(api('POST', `/api/incidents/${S.inc}/collector`, { collector: 'client', amount: 210 }, S.admin));
+  assert.equal((await api('POST', '/api/settings', { billName: 'Acme Assist Ltd', billAddress: '1 High St, London', paymentTermsDays: 30, vatRate: 20, clientPayLink: 'javascript:alert(1)' }, S.admin)).status, 400);
+  await ok(api('POST', '/api/settings', { billName: 'Acme Assist Ltd', billAddress: '1 High St, London', billVat: 'GB123456789', paymentTermsDays: 30, vatRate: 20, clientPayLink: 'https://pay.example/acme' }, S.admin));
+  await ok(api('POST', `/api/incidents/${S.inc}/paylink`, {}, S.admin));
+  await ok(api('POST', `/api/incidents/${S.inc}/payment-received`, { ref: 'ACME-1' }, S.admin));
+
+  const rep = await ok(api('GET', '/api/reports', null, S.admin));
+  assert.equal(rep.summary.customerCollectedByClient, 210);
+  assert.equal(rep.summary.customerCollectedByCompanies, 108);
+  assert.equal(rep.jobs.find(j => j.id === inc.id).collector, 'company');
+});

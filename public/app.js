@@ -91,6 +91,35 @@ function vLogin() {
   <form class="form" data-f="login"><label>Email or username<input name="u" type="text" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label><label>Password<input name="p" type="password" autocomplete="current-password" required></label><p class="err" id="lerr"></p><button class="btn pri">Log in</button></form></div></div>`;
 }
 
+const hostOf = u => { try { return new URL(u).host; } catch { return u; } };
+
+// Customer payment card for the control room (ctx 'control') or the recovery company (ctx 'company').
+function custPayCard(j, ctx) {
+  if (j.status === 'cancelled') return '';
+  const p = j.payment;
+  const due = (j.price || 0) + (j.extras || 0);
+  const paid = p?.status === 'paid';
+  const iCollect = p && ((ctx === 'control' && p.collector === 'client') || (ctx === 'company' && p.collector === 'company'));
+  let body = '';
+  if (ctx === 'control' && !paid) {
+    body += `<form class="form" data-f="collector" data-v="${j.id}"><div class="g4"><label style="grid-column:span 2">Who collects from the customer?<select name="collector">
+      <option value="" ${!p ? 'selected' : ''} disabled>Not decided</option><option value="client" ${p?.collector === 'client' ? 'selected' : ''}>Control room, with your payment link</option>
+      <option value="company" ${p?.collector === 'company' ? 'selected' : ''}>${h(j.company?.name || 'Recovery company')}, with their payment link</option><option value="none" ${p?.collector === 'none' ? 'selected' : ''}>No charge to the customer</option></select></label>
+      <label>Amount the customer pays (£)<input name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" value="${p?.amount ?? (due || '')}"></label><label>&nbsp;<button class="btn" style="width:100%">Save</button></label></div></form>`;
+  }
+  if (p && p.collector !== 'none') {
+    body += paid ? `<div class="note ok">Paid ${money(p.amount)} to ${h(p.payee)} · reference ${h(p.ref)} · recorded by ${h(p.markedBy)} ${dt(p.paidAt)}</div>`
+      : `<p class="sm">${money(p.amount || 0)} to be collected by <b>${h(p.payee)}</b>. ${p.sentAt ? `Link sent ${dt(p.sentAt)} (${h(p.linkHost)}).` : 'No link sent yet.'}</p>`;
+    if (iCollect && !paid) {
+      body += `<form class="form" data-f="paylink" data-v="${j.id}" data-ctx="${ctx}"><div class="g4"><label style="grid-column:span 2">Payment link (leave blank to use your saved link)<input name="link" type="url" placeholder="https://…"></label>
+        <label>Amount (£)<input name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" value="${p.amount ?? (due || '')}" required></label><label>&nbsp;<button class="btn pri" style="width:100%"><i class="ti ti-send"></i> ${p.sentAt ? 'Resend link' : 'Send link'}</button></label></div></form>
+        <form class="form" data-f="payrecv" data-v="${j.id}" data-ctx="${ctx}" style="margin-top:8px"><div class="g4"><label style="grid-column:span 3">Payment received? Enter the reference from your payment provider<input name="ref" required maxlength="120" placeholder="ch_3PQ…"></label><label>&nbsp;<button class="btn" style="width:100%">Mark as received</button></label></div></form>`;
+    }
+  } else if (p?.collector === 'none') body += '<p class="mut sm">No charge to the customer on this job.</p>';
+  return `<div class="card"><div class="ch"><h3>Customer payment</h3>${paid ? '<span class="tag ok">Paid</span>' : p && p.collector !== 'none' ? '<span class="tag warn">Not paid yet</span>' : ''}</div>
+  <p class="mut sm" style="margin-top:0">Payment goes straight to whoever collects. It never passes through RecoveryHub.</p>${body}</div>`;
+}
+
 // ---------- control room ----------
 function vControl() {
   const st = S.data.stats || {};
@@ -148,7 +177,7 @@ function incDetail(j) {
   ${live ? trackBlock(j) : `<div class="card"><h3>Map</h3>${mapBox(`c${j.id}`)}${j.pickup.lat == null ? '<p class="mut sm">The pickup isn’t on the map yet. The customer can drop a pin from their link.</p>' : ''}</div>`}
   ${taxiCard(j)}
   ${live ? damageCard(j) + sigBlock(j, `<button class="btn sm" data-a="sign" data-ctx="control" data-s="collect" data-v="${j.id}">Authorise for the customer</button>`, `<button class="btn sm" data-a="resendSite" data-v="${j.id}"><i class="ti ti-send"></i> Resend link to the site</button>`) + notesCard(j, false) : ''}
-  ${photosCard(j, true, `control:${j.id}`)}${changesBlock(j, true)}${live ? payBlock(j) : ''}
+  ${photosCard(j, true, `control:${j.id}`)}${changesBlock(j, true)}${live ? payBlock(j) + custPayCard(j, 'control') : ''}
   <div class="card"><h3>Links</h3><p class="sm">Customer link: <code>${h(j.links.customer)}</code> <button class="btn sm" data-a="copy" data-v="${h(j.links.customer)}">Copy</button></p>${j.awaitSite ? `<p class="sm">Drop-off site link: <code>${h(j.links.site)}</code> <button class="btn sm" data-a="copy" data-v="${h(j.links.site)}">Copy</button></p>` : ''}</div>
   ${logBlock(j)}`;
 }
@@ -189,7 +218,7 @@ function payBlock(j) {
   <p class="mut sm">Paid by your company outside the app. The recovery company sees this status but can’t change it.</p>
   <div class="acts">${j.paidAt ? '' : `<button class="btn sm" data-a="paid" data-v="${j.id}">Mark as paid</button>`}
   ${j.invoice ? `<button class="btn sm" data-a="viewInv" data-v="${j.invoice.id}"><i class="ti ti-file-invoice"></i> Invoice ${h(j.invoice.number)}</button> <span class="tag ${j.invoice.status === 'paid' ? 'ok' : 'warn'}">${j.invoice.status === 'paid' ? 'Paid' : 'Unpaid'}</span>`
-    : j.status === 'delivered' ? (j.pendingChanges ? '<span class="mut sm">Decide the change requests before invoicing.</span>' : `<button class="btn sm pri" data-a="makeInv" data-v="${j.id}"><i class="ti ti-file-invoice"></i> Create invoice</button>`) : ''}</div></div>`;
+    : j.payment?.collector === 'company' ? '<span class="mut sm">The recovery company collects from the customer, so no self-billed invoice is needed.</span>' : j.status === 'delivered' ? (j.pendingChanges ? '<span class="mut sm">Decide the change requests before invoicing.</span>' : `<button class="btn sm pri" data-a="makeInv" data-v="${j.id}"><i class="ti ti-file-invoice"></i> Create invoice</button>`) : ''}</div></div>`;
 }
 
 function taxiCard(j) {
@@ -207,9 +236,10 @@ function taxiCard(j) {
 
 function cCompanies() {
   const cs = S.data.companies || [];
-  return `<div class="card"><div class="ch"><h3>Recovery companies</h3></div>${cs.length ? `<table class="stack"><thead><tr><th>Company</th><th>Coverage</th><th>Login</th><th>Fleet</th><th class="num">Rating</th><th>Documents</th></tr></thead><tbody>
+  return `<div class="card"><div class="ch"><h3>Recovery companies</h3></div>${cs.length ? `<table class="stack"><thead><tr><th>Company</th><th>Coverage</th><th>Login</th><th>Fleet</th><th class="num">Rating</th><th>Documents</th><th>Payment link</th></tr></thead><tbody>
   ${cs.map(c => `<tr><td><b>${h(c.name)}</b><div class="mut sm">${h(c.phone)} · alerts by ${h(c.alertChannel === 'whatsapp' ? 'WhatsApp' : 'SMS')}</div></td><td>${h(c.area || '')}</td><td>${c.loginEmail ? `${h(c.loginEmail)}<div class="mut sm">or ${h(c.login || '')}</div>` : `<code>${h(c.login || '')}</code>`}</td><td>${c.trucks} trucks · ${c.drivers} drivers</td><td class="num">${c.rating ? Number(c.rating).toFixed(1) : 'New'}</td>
-  <td><button class="tag tb ${c.docsValid ? 'ok' : 'bad'}" data-a="docs" data-v="${c.id}" data-on="${c.docsValid ? 0 : 1}">${c.docsValid ? 'Valid' : 'Expired'}</button></td></tr>`).join('')}</tbody></table>` : '<p class="mut">No recovery companies yet. Add the first one below.</p>'}
+  <td><button class="tag tb ${c.docsValid ? 'ok' : 'bad'}" data-a="docs" data-v="${c.id}" data-on="${c.docsValid ? 0 : 1}">${c.docsValid ? 'Valid' : 'Expired'}</button></td>
+  <td>${c.payLink ? `<span class="sm">${h(hostOf(c.payLink))}</span> <button class="tag tb ${c.payLinkDisabled ? 'bad' : 'ok'}" data-a="plDisable" data-v="${c.id}" data-on="${c.payLinkDisabled ? 0 : 1}">${c.payLinkDisabled ? 'Switched off' : 'On'}</button>` : '<span class="mut sm">Not set</span>'}</td></tr>`).join('')}</tbody></table>` : '<p class="mut">No recovery companies yet. Add the first one below.</p>'}
   <p class="mut sm">Tap a document status to switch it. Companies with expired documents can still quote, but can’t be awarded jobs.</p></div>
   <form class="card form" data-f="addco"><h3>Add a recovery company</h3>${S.creds?.co ? `<div class="note ok">Login created: they log in with <code>${h(S.creds.co.email)}</code> (or username <code>${h(S.creds.co.username)}</code>), temporary password <code>${h(S.creds.co.tempPassword)}</code>. ${S.cfg.messaging ? 'It has also been sent to their mobile.' : 'Messaging isn’t connected yet, so send it to them yourself.'} They’ll set their own password when they log in.</div>` : ''}
   <div class="g2"><label>Company name<input name="name" required placeholder="Hilltop Recovery"></label><label>Coverage area<input name="area" placeholder="Kingston and Epsom"></label>
@@ -320,15 +350,15 @@ function cReports() {
   <div class="g4">${f.preset === 'custom' ? `<label>From<input type="date" data-ch="repF" data-k="from" value="${h(f.from)}"></label><label>To<input type="date" data-ch="repF" data-k="to" value="${h(f.to)}"></label>` : ''}
   <label>Recovery company<select data-ch="repF" data-k="companyId">${coOptions(f.companyId, 'All companies')}</select></label>
   <label>Status<select data-ch="repF" data-k="status">${[['', 'All'], ...Object.entries(LB).filter(([k]) => k !== 'taken')].map(([v, l]) => `<option value="${v}" ${f.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
-  <p class="mut sm">Jobs are counted by the date they were logged. Spend is the agreed price plus approved extras on delivered jobs, excluding VAT.</p></div>`;
+  <p class="mut sm">Jobs are counted by the date they were logged. Spend is what you owe recovery companies: the agreed price plus approved extras on delivered jobs, excluding VAT, and not counting jobs where the recovery company was paid by the customer.</p></div>`;
   if (!d) return top + '<div class="empty">Loading…</div>';
   const m = d.summary;
-  const tiles = [['Jobs logged', m.jobs], ['Delivered', m.delivered], ['Cancelled', m.cancelled], ['Still open', m.open], ['Spend', money(m.spend)], ['Approved extras', money(m.extras)], ['Average delivered job', money(m.averageJob)], ['Paid', money(m.paid)], ['Unpaid', money(m.unpaid)], ['VAT on invoices', money(m.vatInvoiced)], ['Delivered, not invoiced', m.notInvoiced]];
+  const tiles = [['Jobs logged', m.jobs], ['Delivered', m.delivered], ['Cancelled', m.cancelled], ['Still open', m.open], ['Spend', money(m.spend)], ['Approved extras', money(m.extras)], ['Average delivered job', money(m.averageJob)], ['Paid', money(m.paid)], ['Unpaid', money(m.unpaid)], ['VAT on invoices', money(m.vatInvoiced)], ['Delivered, not invoiced', m.notInvoiced], ['Customers paid control room', money(m.customerCollectedByClient)], ['Customers paid recovery companies', money(m.customerCollectedByCompanies)], ['Customer payments outstanding', money(m.customerOutstanding)]];
   return `${top}<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">${tiles.map(([l, v]) => `<div class="stat"><span>${l}</span><b>${v}</b></div>`).join('')}</div>
   ${groupTable('By recovery company', 'Recovery company', d.byCompany)}${groupTable('By month', 'Month', d.byMonth.map(g => ({ ...g, name: g.name === 'Not awarded' ? g.name : new Date(g.name + '-01T12:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }) })))}${groupTable('By type', 'Type', d.byType)}
   <div class="card"><div class="ch"><h3>Jobs (${d.jobs.length})</h3><button class="btn sm" data-a="csv"><i class="ti ti-download"></i> Download CSV</button></div>
-  ${d.jobs.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Job</th><th>Logged</th><th>Type</th><th>Status</th><th>Vehicle</th><th>Recovery company</th><th class="num">Price</th><th class="num">Extras</th><th class="num">Total</th><th>Invoice</th><th>Paid</th></tr></thead><tbody>
-  ${d.jobs.slice(0, 200).map(j => `<tr><td><b>${h(j.ref)}</b></td><td>${d8(j.createdAt)}</td><td>${h(cap(j.type))}</td><td>${pill(j.status)}</td><td>${h([j.make, j.reg].filter(Boolean).join(' '))}</td><td>${h(j.company || '–')}</td><td class="num">${j.price != null ? money(j.price) : '–'}</td><td class="num">${j.extras ? money(j.extras) : '–'}</td><td class="num">${j.total != null ? money(j.total) : '–'}</td><td>${h(j.invoice || '–')}</td><td>${j.status === 'delivered' ? (j.paid ? 'Yes' : 'No') : '–'}</td></tr>`).join('')}</tbody></table></div>
+  ${d.jobs.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Job</th><th>Logged</th><th>Type</th><th>Status</th><th>Vehicle</th><th>Recovery company</th><th class="num">Price</th><th class="num">Extras</th><th class="num">Total</th><th>Invoice</th><th>Paid</th><th>Customer payment</th></tr></thead><tbody>
+  ${d.jobs.slice(0, 200).map(j => `<tr><td><b>${h(j.ref)}</b></td><td>${d8(j.createdAt)}</td><td>${h(cap(j.type))}</td><td>${pill(j.status)}</td><td>${h([j.make, j.reg].filter(Boolean).join(' '))}</td><td>${h(j.company || '–')}</td><td class="num">${j.price != null ? money(j.price) : '–'}</td><td class="num">${j.extras ? money(j.extras) : '–'}</td><td class="num">${j.total != null ? money(j.total) : '–'}</td><td>${h(j.invoice || '–')}</td><td>${j.status === 'delivered' ? (j.paid ? 'Yes' : 'No') : '–'}</td><td>${!j.collector ? '–' : j.collector === 'none' ? 'No charge' : `${money(j.customerAmount)} to ${j.collector === 'client' ? 'control room' : 'recovery company'} · ${j.customerPaid ? 'paid' : 'unpaid'}`}</td></tr>`).join('')}</tbody></table></div>
   ${d.jobs.length > 200 ? `<p class="mut sm">Showing the latest 200. The CSV has all ${d.jobs.length}.</p>` : ''}` : '<p class="mut">No jobs in this period.</p>'}</div>`;
 }
 
@@ -339,6 +369,7 @@ function cSettings() {
   <div class="g2"><label>Company name<input name="billName" required value="${h(st.billName)}" placeholder="Acme Assist Ltd"></label><label>VAT number<input name="billVat" value="${h(st.billVat)}" placeholder="GB123456789"></label>
   <label>Billing address<textarea name="billAddress" rows="3" required>${h(st.billAddress)}</textarea></label>
   <div class="g2"><label>Payment terms (days)<input name="paymentTermsDays" type="number" min="0" max="365" required value="${h(st.paymentTermsDays)}"></label><label>VAT rate (%)<input name="vatRate" type="number" min="0" max="100" step="0.5" required value="${h(st.vatRate)}"></label></div></div>
+  <label>Your payment link (sent to customers when the control room collects)<input name="clientPayLink" type="url" value="${h(st.clientPayLink || '')}" placeholder="https://buy.stripe.com/…  or your DPayments link"></label>
   <label>Self-billing wording on invoices<textarea name="invoiceNote" rows="3">${h(st.invoiceNote)}</textarea></label>
   <p class="mut sm">Self-billing needs a written agreement with each recovery company, and HMRC has rules on what the invoice must say. Check the wording with your accountant.</p><div><button class="btn pri">Save billing details</button></div></form>`;
 }
@@ -391,7 +422,7 @@ function pJobs() {
     ${j.paxGo ? `<p class="sm"><i class="ti ti-users"></i> You agreed to take ${j.paxPromised || 0} of ${j.paxGo} passengers.</p>` : ''}
     ${open ? `<div class="ch"><span></span>${etaChip(j)}</div>${mapBox(`p${j.id}`, 'sm')}` : ''}
     ${damageCard(j)}${['onscene', 'loaded', 'delivered'].includes(j.status) ? notesCard(j, open || j.awaitSite) : ''}${photosCard(j, open, `company:${j.id}`)}
-    ${sigBlock(j, '', `<button class="btn sm" data-a="resendSite" data-v="${j.id}"><i class="ti ti-send"></i> Resend link to the site</button>`)}${changesBlock(j, false)}
+    ${sigBlock(j, '', `<button class="btn sm" data-a="resendSite" data-v="${j.id}"><i class="ti ti-send"></i> Resend link to the site</button>`)}${j.payment?.collector === 'company' ? custPayCard(j, 'company') : ''}${changesBlock(j, false)}
     ${j.status !== 'cancelled' ? `<div class="acts"><button class="btn" data-a="reqchg" data-v="${j.id}"><i class="ti ti-edit"></i> Request change</button>${['awarded', 'enroute'].includes(j.status) ? `<button class="btn danger" data-a="handback" data-v="${j.id}">We can’t do this job</button>` : ''}</div>` : ''}</div>`;
   }).join('');
 }
@@ -407,7 +438,8 @@ function pFleet() {
   <form class="form" data-f="adddriver" style="margin-top:12px"><div class="g2"><label>Name<input name="name" required placeholder="Jo Turner"></label><label>Mobile<input name="phone" required inputmode="tel" placeholder="07700 900444"></label><label style="grid-column:1/-1">Email (optional, for logging in)<input name="email" type="email" autocomplete="off" placeholder="jo@hilltoprecovery.co.uk"></label></div><div><button class="btn">Add driver</button></div></form>
   <p class="mut sm">Each driver gets their own login and sees only the jobs assigned to them.</p></div></div>
   <form class="card form" data-f="codetails"><h3>Company details for invoices</h3><p class="mut sm">These appear on the self-billed invoices the control room issues to you. VAT is added only if you give a VAT number.</p>
-  <div class="g2"><label>Business address<textarea name="address" rows="2">${h(S.data.me?.address || '')}</textarea></label><label>VAT number (leave blank if not VAT registered)<input name="vatNumber" value="${h(S.data.me?.vatNumber || '')}" placeholder="GB123456789"></label></div><div><button class="btn">Save details</button></div></form>`;
+  <div class="g2"><label>Business address<textarea name="address" rows="2">${h(S.data.me?.address || '')}</textarea></label><label>VAT number (leave blank if not VAT registered)<input name="vatNumber" value="${h(S.data.me?.vatNumber || '')}" placeholder="GB123456789"></label>
+  <label style="grid-column:1/-1">Your payment link (used when the control room asks you to collect from the customer)<input name="payLink" type="url" value="${h(S.data.me?.payLink || '')}" placeholder="https://buy.stripe.com/…  or your SumUp, Square or DPayments link"></label></div>${S.data.me?.payLinkDisabled ? '<div class="note bad sm">The control room has switched off payment links for your company. Contact them.</div>' : ''}<div><button class="btn">Save details</button></div></form>`;
 }
 
 // ---------- driver app ----------
@@ -487,7 +519,11 @@ function vCustomer() {
     ${s?.flagged && !s.signed ? `<div class="card" style="margin-top:12px"><h3>Please authorise your recovery</h3><p class="sm">The driver couldn’t get your signature at the roadside. Check the damage sheet, then sign.</p>${damageView(j)}
       ${S.otp ? `<form class="form" data-f="otp"><label>Enter the 6-digit code we texted you${S.otp.devCode ? ` (test code ${h(S.otp.devCode)})` : ''}<input name="code" inputmode="numeric" autocomplete="one-time-code" required></label><button class="btn pri">Verify and sign</button></form>` : '<button class="btn pri wide" data-a="otp">Text me a code</button>'}</div>` : ''}${steps(j, true)}`;
   }
-  return `<div class="phonewrap pbody">${body}</div>`;
+  const p = j.payment;
+  const pay = j.status !== 'cancelled' && p && p.collector !== 'none' && (p.status === 'paid' ? `<div class="note ok">Payment of ${money(p.amount)} to ${h(p.payee)} received. Thank you.</div>`
+    : p.link ? `<div class="card"><h3>Payment due: ${money(p.amount)}</h3><p class="sm">Payable to <b>${h(p.payee)}</b> for your vehicle recovery. You’ll pay on their secure payment page at <b>${h(p.linkHost)}</b>.</p>
+      <a class="btn pri wide" href="${h(p.link)}" target="_blank" rel="noopener noreferrer"><i class="ti ti-credit-card"></i> Pay ${money(p.amount)} now</a><p class="mut sm">Only pay on a page at ${h(p.linkHost)}. If anything looks wrong, call the recovery company before paying.</p></div>` : '');
+  return `<div class="phonewrap pbody">${pay || ''}${body}</div>`;
 }
 
 function vSite() {
@@ -573,6 +609,7 @@ async function setPin(lat, lng) {
 }
 
 const A = {
+  plDisable: d => busy(async () => { await api('POST', `/api/companies/${d.v}/paylink-disabled`, { disabled: d.on === '1' }); toast(d.on === '1' ? 'Payment link switched off' : 'Payment link switched on'); await reload(); }),
   makeInv: d => busy(async () => { const r = await api('POST', `/api/incidents/${d.v}/invoice`); toast(`Invoice ${r.number} created`); await reload(); }),
   bulkInv: () => busy(async () => {
     const r = await api('POST', '/api/invoices/bulk');
@@ -593,8 +630,8 @@ const A = {
   }),
   repPreset: async d => { S.repF.preset = d.v; await reload(); },
   csv: () => {
-    const cols = [['ref', 'Job'], ['createdAt', 'Logged'], ['type', 'Type'], ['status', 'Status'], ['make', 'Make'], ['reg', 'Registration'], ['pickup', 'Pickup'], ['drop', 'Drop-off'], ['company', 'Recovery company'], ['price', 'Price'], ['extras', 'Extras'], ['total', 'Total ex VAT'], ['vat', 'VAT invoiced'], ['invoice', 'Invoice'], ['invoiceStatus', 'Invoice status'], ['paid', 'Paid']];
-    const cell = (k, v) => { const x = k === 'createdAt' ? new Date(v).toLocaleString('en-GB') : k === 'paid' ? (v ? 'Yes' : 'No') : k === 'type' || k === 'status' ? (LB[v] && k === 'status' ? LB[v] : cap(v)) : v ?? ''; const t = String(x); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+    const cols = [['ref', 'Job'], ['createdAt', 'Logged'], ['type', 'Type'], ['status', 'Status'], ['make', 'Make'], ['reg', 'Registration'], ['pickup', 'Pickup'], ['drop', 'Drop-off'], ['company', 'Recovery company'], ['price', 'Price'], ['extras', 'Extras'], ['total', 'Total ex VAT'], ['vat', 'VAT invoiced'], ['invoice', 'Invoice'], ['invoiceStatus', 'Invoice status'], ['paid', 'Paid'], ['collector', 'Customer pays'], ['customerAmount', 'Customer amount'], ['customerPaid', 'Customer paid'], ['customerRef', 'Customer payment ref']];
+    const cell = (k, v) => { const x = k === 'createdAt' ? new Date(v).toLocaleString('en-GB') : k === 'paid' || k === 'customerPaid' ? (v ? 'Yes' : 'No') : k === 'collector' ? ({ client: 'Control room', company: 'Recovery company', none: 'No charge' }[v] || '') : k === 'type' || k === 'status' ? (LB[v] && k === 'status' ? LB[v] : cap(v)) : v ?? ''; const t = String(x); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
     const csv = [cols.map(c => c[1]).join(','), ...S.data.report.jobs.map(j => cols.map(([k]) => cell(k, j[k])).join(','))].join('\r\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' }));
@@ -713,6 +750,19 @@ const A = {
 };
 
 const F = {
+  collector: async (f, v) => busy(async () => {
+    if (!v('collector')) throw new Error('Choose who collects payment');
+    await api('POST', `/api/incidents/${f.dataset.v}/collector`, { collector: v('collector'), amount: v('amount') });
+    toast(v('collector') === 'company' ? 'Saved. The recovery company has been asked to collect.' : 'Saved'); await reload();
+  }),
+  paylink: async (f, v) => busy(async () => {
+    const url = f.dataset.ctx === 'company' ? `/api/portal/jobs/${f.dataset.v}/paylink` : `/api/incidents/${f.dataset.v}/paylink`;
+    await api('POST', url, { link: v('link'), amount: v('amount') }); toast('Payment link sent to the customer'); await reload();
+  }),
+  payrecv: async (f, v) => busy(async () => {
+    const url = f.dataset.ctx === 'company' ? `/api/portal/jobs/${f.dataset.v}/payment-received` : `/api/incidents/${f.dataset.v}/payment-received`;
+    await api('POST', url, { ref: v('ref') }); toast('Payment recorded'); await reload();
+  }),
   settings: async (f, v, fd) => busy(async () => { S.data.settings = await api('POST', '/api/settings', Object.fromEntries(fd)); toast('Billing details saved'); render(); }),
   codetails: async (f, v, fd) => busy(async () => { await api('POST', '/api/portal/company', Object.fromEntries(fd)); toast('Details saved'); await reload(); }),
   login: async (f, v) => busy(async () => {
