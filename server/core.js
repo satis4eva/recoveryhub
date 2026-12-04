@@ -112,6 +112,9 @@ export async function detail(inc, viewer) {
       decidedBy: c.decided_by, at: c.created_at,
     }));
     out.extras = out.changes.filter(c => c.status === 'approved').reduce((a, c) => a + (c.amount || 0), 0);
+    out.pendingChanges = out.changes.some(c => c.status === 'pending');
+    const inv = await db.get("SELECT id, number, status, total FROM invoices WHERE incident_id = ? AND status <> 'void' ORDER BY id DESC LIMIT 1", [id]);
+    out.invoice = inv ? { id: inv.id, number: inv.number, status: inv.status, total: num(inv.total) } : null;
   }
 
   if (isControl) {

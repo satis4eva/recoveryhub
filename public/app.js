@@ -8,7 +8,9 @@ import {
 const SCALES = [0.9, 1, 1.15, 1.3, 1.5];
 const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* ignore */ } } };
 const savedScale = Number(store.get('rh_scale'));
-const S = { scale: SCALES.includes(savedScale) ? savedScale : 1, cfg: null, user: null, link: null, data: {}, sel: null, ctab: 'incidents', ptab: 'alerts', sort: 'price', modal: null, busy: false, creds: null, taxi: null, geoMsg: '', otp: null };
+const ym = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+const monthRange = m => { const [y, mo] = m.split('-').map(Number); return { from: new Date(y, mo - 1, 1).getTime(), to: new Date(y, mo, 1).getTime() }; };
+const S = { doc: null, invF: { month: '', companyId: '', status: '' }, repF: { preset: 'month', from: '', to: '', companyId: '', status: '' }, stmtMonth: ym(), scale: SCALES.includes(savedScale) ? savedScale : 1, cfg: null, user: null, link: null, data: {}, sel: null, ctab: 'incidents', ptab: 'alerts', sort: 'price', modal: null, busy: false, creds: null, taxi: null, geoMsg: '', otp: null };
 let MAPS = {};
 const path = location.pathname.split('/').filter(Boolean);
 const linkKind = { q: 'alert', c: 'customer', s: 'site' }[path[0]];
@@ -26,10 +28,21 @@ async function refresh() {
     if (S.ctab === 'companies') S.data.companies = await api('GET', '/api/companies');
     if (S.ctab === 'messages') S.data.messages = await api('GET', '/api/messages');
     if (S.ctab === 'users') S.data.users = await api('GET', '/api/users');
+    if (['invoices', 'reports'].includes(S.ctab) && !S.data.companies) S.data.companies = await api('GET', '/api/companies');
+    if (S.ctab === 'invoices') {
+      const q = new URLSearchParams();
+      if (S.invF.month) { const r = monthRange(S.invF.month); q.set('from', r.from); q.set('to', r.to); }
+      if (S.invF.companyId) q.set('companyId', S.invF.companyId);
+      if (S.invF.status) q.set('status', S.invF.status);
+      S.data.invoices = await api('GET', `/api/invoices?${q}`);
+    }
+    if (S.ctab === 'reports') S.data.report = await api('GET', `/api/reports?${repQuery()}`);
+    if (S.ctab === 'settings') S.data.settings = await api('GET', '/api/settings');
   } else if (S.user.role === 'company') {
     if (S.ptab === 'alerts') S.data.alerts = await api('GET', '/api/portal/alerts');
     if (S.ptab === 'jobs') S.data.jobs = await api('GET', '/api/portal/jobs');
-    if (S.ptab === 'fleet') S.data.fleet = await api('GET', '/api/portal/fleet');
+    if (S.ptab === 'fleet') { S.data.fleet = await api('GET', '/api/portal/fleet'); S.data.me = await api('GET', '/api/portal/company'); }
+    if (S.ptab === 'invoices') S.data.myInvoices = await api('GET', '/api/portal/invoices');
   } else if (S.user.role === 'driver') {
     S.data.job = (await api('GET', '/api/driver/job')).job;
     syncGps();
@@ -44,6 +57,7 @@ function render() {
   let main;
   if (linkToken) main = !S.link ? '<div class="empty">Loading…</div>' : S.link.kind === 'alert' ? vAlertLink() : S.link.kind === 'site' ? vSite() : sheetMode ? vSheet(S.link.job) : vCustomer();
   else if (!S.user) main = vLogin();
+  else if (S.doc) main = S.doc.kind === 'invoice' ? vInvoice(S.doc.data) : vStatement(S.doc.data);
   else main = S.user.role === 'control' ? vControl() : S.user.role === 'company' ? vPortal() : vDriver();
   $('#main').innerHTML = main;
   const md = $('#modal');
@@ -81,10 +95,10 @@ function vLogin() {
 function vControl() {
   const st = S.data.stats || {};
   const tiles = [['Active jobs', st.active], ['Awaiting quotes', st.quoting], ['On the road', st.road], ['Delivered', st.delivered]];
-  const tabs = [['incidents', 'Incidents'], ['companies', 'Recovery companies'], ['messages', 'Messages'], ['users', 'Control room users']];
+  const tabs = [['incidents', 'Incidents'], ['invoices', 'Invoices'], ['reports', 'Reports'], ['companies', 'Recovery companies'], ['messages', 'Messages'], ['users', 'Users'], ['settings', 'Settings']];
   return `<div class="stats">${tiles.map(([l, v]) => `<div class="stat"><span>${l}</span><b>${v || 0}</b></div>`).join('')}</div>
   <div class="subtabs">${tabs.map(([k, l]) => `<button data-a="ctab" data-v="${k}" class="${S.ctab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-  ${S.ctab === 'incidents' ? cIncidents() : S.ctab === 'companies' ? cCompanies() : S.ctab === 'messages' ? cMessages() : cUsers()}`;
+  ${({ incidents: cIncidents, invoices: cInvoices, reports: cReports, companies: cCompanies, messages: cMessages, users: cUsers, settings: cSettings })[S.ctab]()}`;
 }
 
 function cIncidents() {
@@ -149,7 +163,7 @@ function quotesBlock(j) {
   const left = j.alertsSent - qs.length;
   return `<div class="card"><div class="ch"><h3>Quote comparison</h3><span class="cd"><i class="ti ti-clock"></i> Quotes close in <b>${cdText(j)}</b></span></div>
   <div class="note sm"><i class="ti ti-weight"></i> Vehicle: ${h(vText(j))}</div>${j.paxGo ? `<div class="note sm"><i class="ti ti-users"></i> Passengers: ${h(paxText(j))}</div>` : ''}
-  <div class="mini"><span>Alerts sent<b>${j.alertsSent}</b></span><span>Quotes in<b>${qs.length}</b></span><span>Lowest<b>${qs.length ? money(mp) : '–'}</b></span><span>Fastest<b>${qs.length ? me + ' min' : '–'}</b></span></div>
+  <p class="mut sm" style="margin:0 0 6px">Prices exclude VAT.</p><div class="mini"><span>Alerts sent<b>${j.alertsSent}</b></span><span>Quotes in<b>${qs.length}</b></span><span>Lowest<b>${qs.length ? money(mp) : '–'}</b></span><span>Fastest<b>${qs.length ? me + ' min' : '–'}</b></span></div>
   <div class="sort">Sort by ${[['price', 'Price'], ['eta', 'ETA'], ['dist', 'Distance'], ['rating', 'Rating']].map(([v, l]) => `<button class="chip ${k === v ? 'on' : ''}" data-a="sort" data-v="${v}">${l}</button>`).join('')}</div>
   ${s.length ? `<table class="stack"><thead><tr><th>Recovery company</th><th class="num">Price</th><th class="num">ETA</th><th class="num">Distance</th><th class="num">Takes passengers</th><th class="num">Rating</th><th></th></tr></thead><tbody>${s.map(q => {
     const heavy = w > (q.capacityKg || 0);
@@ -172,7 +186,10 @@ function trackBlock(j) {
 function payBlock(j) {
   return `<div class="card"><div class="ch"><h3>Payment</h3>${j.paidAt ? `<span class="tag ok">Paid ${dt(j.paidAt)}</span>` : '<span class="tag warn">Unpaid</span>'}</div>
   <div class="mini"><span>Agreed<b>${money(j.price)}</b></span><span>Approved extras<b>${money(j.extras)}</b></span><span>Total<b>${money((j.price || 0) + (j.extras || 0))}</b></span></div>
-  <p class="mut sm">Paid by your company outside the app. The recovery company sees this status but can’t change it.</p>${j.paidAt ? '' : `<button class="btn sm" data-a="paid" data-v="${j.id}">Mark as paid</button>`}</div>`;
+  <p class="mut sm">Paid by your company outside the app. The recovery company sees this status but can’t change it.</p>
+  <div class="acts">${j.paidAt ? '' : `<button class="btn sm" data-a="paid" data-v="${j.id}">Mark as paid</button>`}
+  ${j.invoice ? `<button class="btn sm" data-a="viewInv" data-v="${j.invoice.id}"><i class="ti ti-file-invoice"></i> Invoice ${h(j.invoice.number)}</button> <span class="tag ${j.invoice.status === 'paid' ? 'ok' : 'warn'}">${j.invoice.status === 'paid' ? 'Paid' : 'Unpaid'}</span>`
+    : j.status === 'delivered' ? (j.pendingChanges ? '<span class="mut sm">Decide the change requests before invoicing.</span>' : `<button class="btn sm pri" data-a="makeInv" data-v="${j.id}"><i class="ti ti-file-invoice"></i> Create invoice</button>`) : ''}</div></div>`;
 }
 
 function taxiCard(j) {
@@ -198,7 +215,8 @@ function cCompanies() {
   <div class="g2"><label>Company name<input name="name" required placeholder="Hilltop Recovery"></label><label>Coverage area<input name="area" placeholder="Kingston and Epsom"></label>
   <label>Base address or postcode (for distances)<input name="baseAddress" placeholder="KT1 1AA"></label><label>Mobile for job alerts<input name="phone" required inputmode="tel" placeholder="07700 900333"></label>
   <label>Login email<input name="email" type="email" required autocomplete="off" placeholder="office@hilltoprecovery.co.uk"></label>
-  <label>Alerts by<select name="alertChannel"><option value="whatsapp">WhatsApp</option><option value="sms">SMS</option></select></label><label>Insurance expiry date<input name="docsExpiry" type="date"></label></div><div><button class="btn pri">Create company and login</button></div></form>`;
+  <label>Alerts by<select name="alertChannel"><option value="whatsapp">WhatsApp</option><option value="sms">SMS</option></select></label><label>Insurance expiry date<input name="docsExpiry" type="date"></label>
+  <label>Business address (for invoices)<textarea name="address" rows="2"></textarea></label><label>VAT number (blank if not VAT registered)<input name="vatNumber" placeholder="GB123456789"></label></div><div><button class="btn pri">Create company and login</button></div></form>`;
 }
 
 function cMessages() {
@@ -216,19 +234,128 @@ function cUsers() {
   <div class="g2"><label>Name<input name="name" required></label><label>Email<input name="email" type="email" autocomplete="off"></label><label>Mobile<input name="phone" inputmode="tel"></label></div><div><button class="btn pri">Create login</button></div></form>`;
 }
 
+
+// ---------- invoices, statements, reports, settings ----------
+const d8 = t => (t ? new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+const invTag = v => (v.status === 'void' ? '<span class="tag bad">Void</span>' : v.status === 'paid' ? '<span class="tag ok">Paid</span>' : v.overdue ? '<span class="tag bad">Overdue</span>' : '<span class="tag warn">Unpaid</span>');
+const coOptions = (sel, allLabel) => `<option value="">${allLabel}</option>${(S.data.companies || []).map(c => `<option value="${c.id}" ${String(sel) === String(c.id) ? 'selected' : ''}>${h(c.name)}</option>`).join('')}`;
+
+function invoiceTable(list, showCompany) {
+  if (!list.length) return '<p class="mut">No invoices yet.</p>';
+  return `<table class="stack"><thead><tr><th>Invoice</th><th>Date</th>${showCompany ? '<th>Recovery company</th>' : ''}<th>Job</th><th class="num">Net</th><th class="num">VAT</th><th class="num">Total</th><th>Status</th><th></th></tr></thead><tbody>
+  ${list.map(v => `<tr><td><b>${h(v.number)}</b></td><td>${d8(v.issueDate)}</td>${showCompany ? `<td>${h(v.company)}</td>` : ''}<td>${h(v.ref)}</td><td class="num">${money(v.net)}</td><td class="num">${money(v.vat)}</td><td class="num"><b>${money(v.total)}</b></td><td>${invTag(v)}</td><td><button class="btn sm" data-a="viewInv" data-v="${v.id}">View</button></td></tr>`).join('')}</tbody></table>`;
+}
+
+function cInvoices() {
+  const d = S.data.invoices;
+  if (!d) return '<div class="empty">Loading…</div>';
+  const live = d.invoices.filter(v => v.status !== 'void');
+  const sum = f => live.filter(f).reduce((a, v) => a + v.total, 0);
+  return `<div class="card"><div class="ch"><h3>Self-billed invoices</h3><div class="acts">${d.readyToInvoice ? `<button class="btn pri sm" data-a="bulkInv"><i class="ti ti-files"></i> Invoice ${d.readyToInvoice} delivered job${d.readyToInvoice === 1 ? '' : 's'}</button>` : '<span class="mut sm">Every delivered job is invoiced.</span>'}</div></div>
+  <p class="mut sm">Each invoice is issued on the recovery company’s behalf from the agreed price plus approved extras. Invoices can be marked paid or voided, not edited.</p>
+  <div class="g4" style="margin:10px 0"><label>Month<input type="month" data-ch="invF" data-k="month" value="${h(S.invF.month)}"></label><label>Recovery company<select data-ch="invF" data-k="companyId">${coOptions(S.invF.companyId, 'All companies')}</select></label>
+  <label>Status<select data-ch="invF" data-k="status">${[['', 'All'], ['issued', 'Unpaid'], ['overdue', 'Overdue'], ['paid', 'Paid'], ['void', 'Void']].map(([v, l]) => `<option value="${v}" ${S.invF.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+  <label>Monthly statement<span style="display:flex;gap:6px;margin-top:4px"><input type="month" id="stmtMonth" value="${h(S.stmtMonth)}" style="margin:0"><button class="btn" data-a="statement" ${S.invF.companyId ? '' : 'disabled title="Choose a recovery company first"'}>Open</button></span></label></div>
+  <div class="mini"><span>Invoices<b>${live.length}</b></span><span>Total<b>${money(sum(() => true))}</b></span><span>Unpaid<b>${money(sum(v => v.status === 'issued'))}</b></span><span>Overdue<b>${money(sum(v => v.overdue))}</b></span></div>
+  ${invoiceTable(d.invoices, true)}</div>`;
+}
+
+function pInvoices() {
+  const d = S.data.myInvoices;
+  if (!d) return '<div class="empty">Loading…</div>';
+  return `<div class="card"><div class="ch"><h3>Your invoices</h3><span style="display:flex;gap:6px;align-items:center"><input type="month" id="stmtMonth" value="${h(S.stmtMonth)}" aria-label="Statement month" style="width:auto"><button class="btn sm" data-a="statement">Monthly statement</button></span></div>
+  <p class="mut sm">The control room issues these self-billed invoices on your behalf when a job is delivered. Check your address and VAT number under Vehicles and drivers.</p>${invoiceTable(d.invoices, false)}</div>`;
+}
+
+function vInvoice(v) {
+  const ctl = S.user?.role === 'control';
+  const party = (title, x) => `<div><h4>${title}</h4><b>${h(x.name || 'Not set')}</b><div style="white-space:pre-line">${h(x.address || '')}</div>${x.vatNumber ? `<div>VAT number ${h(x.vatNumber)}</div>` : title === 'Supplier' ? '<div>Not VAT registered</div>' : ''}</div>`;
+  return `<div class="noprint acts" style="margin-bottom:12px"><button class="btn" data-a="closeDoc"><i class="ti ti-arrow-left"></i> Back</button><button class="btn pri" data-a="print"><i class="ti ti-printer"></i> Print or save as PDF</button>
+  ${ctl && v.status === 'issued' ? `<button class="btn" data-a="invPaid" data-v="${v.id}">Mark as paid</button>` : ''}${ctl && v.status !== 'void' ? `<button class="btn danger" data-a="invVoid" data-v="${v.id}">Void invoice</button>` : ''}</div>
+  <div class="sheet"><div class="row"><div><h1>Self-billed invoice</h1><div style="font-size:1.2rem"><b>${h(v.number)}</b></div></div><div>${invTag(v)}</div></div>
+  ${v.status === 'void' ? `<div class="note bad">Void: ${h(v.voidReason)}</div>` : ''}
+  <div class="g2" style="margin:16px 0">${party('Supplier', v.supplier)}${party('Customer', v.customer)}</div>
+  <div class="facts">${[['Invoice number', v.number], ['Invoice date', d8(v.issueDate)], ['Tax point', d8(v.issueDate)], ['Due date', d8(v.dueDate)], ['Job reference', v.ref], ['Paid', v.paidAt ? d8(v.paidAt) : 'Not yet']].map(([l, x]) => `<div><span>${l}</span>${h(x)}</div>`).join('')}</div>
+  <table><thead><tr><th>Description</th><th class="num">Amount</th></tr></thead><tbody>${v.lines.map(l => `<tr><td>${h(l.desc)}</td><td class="num">${money(l.amount)}</td></tr>`).join('')}</tbody>
+  <tfoot><tr><td class="num">Net</td><td class="num">${money(v.net)}</td></tr><tr><td class="num">VAT at ${v.vatRate}%</td><td class="num">${money(v.vat)}</td></tr><tr><td class="num"><b>Total</b></td><td class="num"><b>${money(v.total)}</b></td></tr></tfoot></table>
+  <p class="sm" style="margin-top:16px">${h(v.note || '')}</p></div>`;
+}
+
+function vStatement(st) {
+  return `<div class="noprint acts" style="margin-bottom:12px"><button class="btn" data-a="closeDoc"><i class="ti ti-arrow-left"></i> Back</button><button class="btn pri" data-a="print"><i class="ti ti-printer"></i> Print or save as PDF</button></div>
+  <div class="sheet"><h1>Statement · ${new Date(st.from).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}</h1>
+  <div class="g2" style="margin:12px 0"><div><h4>Recovery company</h4><b>${h(st.company.name)}</b><div style="white-space:pre-line">${h(st.company.address || '')}</div>${st.company.vatNumber ? `<div>VAT number ${h(st.company.vatNumber)}</div>` : ''}</div><div><h4>Customer</h4><b>${h(st.customer.name)}</b><div style="white-space:pre-line">${h(st.customer.address || '')}</div></div></div>
+  ${st.invoices.length ? `<table><thead><tr><th>Invoice</th><th>Date</th><th>Job</th><th class="num">Net</th><th class="num">VAT</th><th class="num">Total</th><th>Status</th></tr></thead><tbody>
+  ${st.invoices.map(v => `<tr><td>${h(v.number)}</td><td>${d8(v.issueDate)}</td><td>${h(v.ref)}</td><td class="num">${money(v.net)}</td><td class="num">${money(v.vat)}</td><td class="num">${v.status === 'void' ? '<s>' + money(v.total) + '</s>' : money(v.total)}</td><td>${v.status === 'void' ? 'Void' : v.status === 'paid' ? 'Paid' : 'Unpaid'}</td></tr>`).join('')}</tbody>
+  <tfoot><tr><td colspan="3" class="num"><b>Totals</b></td><td class="num">${money(st.totals.net)}</td><td class="num">${money(st.totals.vat)}</td><td class="num"><b>${money(st.totals.total)}</b></td><td></td></tr></tfoot></table>
+  <div class="mini" style="margin-top:12px"><span>Paid<b>${money(st.totals.paid)}</b></span><span>Unpaid<b>${money(st.totals.unpaid)}</b></span></div>` : '<p class="mut">No invoices this month.</p>'}</div>`;
+}
+
+function repRange() {
+  const f = S.repF;
+  const n = new Date();
+  if (f.preset === 'month') return { from: new Date(n.getFullYear(), n.getMonth(), 1).getTime(), to: new Date(n.getFullYear(), n.getMonth() + 1, 1).getTime() };
+  if (f.preset === 'last') return { from: new Date(n.getFullYear(), n.getMonth() - 1, 1).getTime(), to: new Date(n.getFullYear(), n.getMonth(), 1).getTime() };
+  if (f.preset === 'year') return { from: new Date(n.getFullYear(), 0, 1).getTime(), to: new Date(n.getFullYear() + 1, 0, 1).getTime() };
+  if (f.preset === 'custom') return { from: f.from ? new Date(f.from + 'T00:00').getTime() : '', to: f.to ? new Date(f.to + 'T00:00').getTime() + 86400000 : '' };
+  return { from: '', to: '' };
+}
+function repQuery() {
+  const r = repRange();
+  const q = new URLSearchParams();
+  if (r.from) q.set('from', r.from);
+  if (r.to) q.set('to', r.to);
+  if (S.repF.companyId) q.set('companyId', S.repF.companyId);
+  if (S.repF.status) q.set('status', S.repF.status);
+  return q;
+}
+
+function cReports() {
+  const d = S.data.report;
+  const f = S.repF;
+  const presets = [['month', 'This month'], ['last', 'Last month'], ['year', 'This year'], ['all', 'All time'], ['custom', 'Custom dates']];
+  const groupTable = (title, col, rows) => `<div class="card"><h3>${title}</h3>${rows.length ? `<table class="stack"><thead><tr><th>${col}</th><th class="num">Jobs</th><th class="num">Delivered</th><th class="num">Cancelled</th><th class="num">Spend</th><th class="num">Extras</th><th class="num">Unpaid</th></tr></thead><tbody>
+    ${rows.map(g => `<tr><td><b>${h(g.name)}</b></td><td class="num">${g.jobs}</td><td class="num">${g.delivered}</td><td class="num">${g.cancelled}</td><td class="num">${money(g.spend)}</td><td class="num">${money(g.extras)}</td><td class="num">${money(g.unpaid)}</td></tr>`).join('')}</tbody></table>` : '<p class="mut">No jobs in this period.</p>'}</div>`;
+  const top = `<div class="card"><h3>Jobs and spend</h3><div class="sort">${presets.map(([v, l]) => `<button class="chip ${f.preset === v ? 'on' : ''}" data-a="repPreset" data-v="${v}">${l}</button>`).join('')}</div>
+  <div class="g4">${f.preset === 'custom' ? `<label>From<input type="date" data-ch="repF" data-k="from" value="${h(f.from)}"></label><label>To<input type="date" data-ch="repF" data-k="to" value="${h(f.to)}"></label>` : ''}
+  <label>Recovery company<select data-ch="repF" data-k="companyId">${coOptions(f.companyId, 'All companies')}</select></label>
+  <label>Status<select data-ch="repF" data-k="status">${[['', 'All'], ...Object.entries(LB).filter(([k]) => k !== 'taken')].map(([v, l]) => `<option value="${v}" ${f.status === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+  <p class="mut sm">Jobs are counted by the date they were logged. Spend is the agreed price plus approved extras on delivered jobs, excluding VAT.</p></div>`;
+  if (!d) return top + '<div class="empty">Loading…</div>';
+  const m = d.summary;
+  const tiles = [['Jobs logged', m.jobs], ['Delivered', m.delivered], ['Cancelled', m.cancelled], ['Still open', m.open], ['Spend', money(m.spend)], ['Approved extras', money(m.extras)], ['Average delivered job', money(m.averageJob)], ['Paid', money(m.paid)], ['Unpaid', money(m.unpaid)], ['VAT on invoices', money(m.vatInvoiced)], ['Delivered, not invoiced', m.notInvoiced]];
+  return `${top}<div class="stats" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">${tiles.map(([l, v]) => `<div class="stat"><span>${l}</span><b>${v}</b></div>`).join('')}</div>
+  ${groupTable('By recovery company', 'Recovery company', d.byCompany)}${groupTable('By month', 'Month', d.byMonth.map(g => ({ ...g, name: g.name === 'Not awarded' ? g.name : new Date(g.name + '-01T12:00').toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }) })))}${groupTable('By type', 'Type', d.byType)}
+  <div class="card"><div class="ch"><h3>Jobs (${d.jobs.length})</h3><button class="btn sm" data-a="csv"><i class="ti ti-download"></i> Download CSV</button></div>
+  ${d.jobs.length ? `<div style="overflow-x:auto"><table><thead><tr><th>Job</th><th>Logged</th><th>Type</th><th>Status</th><th>Vehicle</th><th>Recovery company</th><th class="num">Price</th><th class="num">Extras</th><th class="num">Total</th><th>Invoice</th><th>Paid</th></tr></thead><tbody>
+  ${d.jobs.slice(0, 200).map(j => `<tr><td><b>${h(j.ref)}</b></td><td>${d8(j.createdAt)}</td><td>${h(cap(j.type))}</td><td>${pill(j.status)}</td><td>${h([j.make, j.reg].filter(Boolean).join(' '))}</td><td>${h(j.company || '–')}</td><td class="num">${j.price != null ? money(j.price) : '–'}</td><td class="num">${j.extras ? money(j.extras) : '–'}</td><td class="num">${j.total != null ? money(j.total) : '–'}</td><td>${h(j.invoice || '–')}</td><td>${j.status === 'delivered' ? (j.paid ? 'Yes' : 'No') : '–'}</td></tr>`).join('')}</tbody></table></div>
+  ${d.jobs.length > 200 ? `<p class="mut sm">Showing the latest 200. The CSV has all ${d.jobs.length}.</p>` : ''}` : '<p class="mut">No jobs in this period.</p>'}</div>`;
+}
+
+function cSettings() {
+  const st = S.data.settings;
+  if (!st) return '<div class="empty">Loading…</div>';
+  return `<form class="card form" data-f="settings"><h3>Billing details</h3><p class="mut sm">Your client’s details appear as the customer on every self-billed invoice. Changes apply to new invoices only.</p>
+  <div class="g2"><label>Company name<input name="billName" required value="${h(st.billName)}" placeholder="Acme Assist Ltd"></label><label>VAT number<input name="billVat" value="${h(st.billVat)}" placeholder="GB123456789"></label>
+  <label>Billing address<textarea name="billAddress" rows="3" required>${h(st.billAddress)}</textarea></label>
+  <div class="g2"><label>Payment terms (days)<input name="paymentTermsDays" type="number" min="0" max="365" required value="${h(st.paymentTermsDays)}"></label><label>VAT rate (%)<input name="vatRate" type="number" min="0" max="100" step="0.5" required value="${h(st.vatRate)}"></label></div></div>
+  <label>Self-billing wording on invoices<textarea name="invoiceNote" rows="3">${h(st.invoiceNote)}</textarea></label>
+  <p class="mut sm">Self-billing needs a written agreement with each recovery company, and HMRC has rules on what the invoice must say. Check the wording with your accountant.</p><div><button class="btn pri">Save billing details</button></div></form>`;
+}
+
 // ---------- recovery company portal ----------
 function vPortal() {
-  const tabs = [['alerts', 'Job alerts'], ['jobs', 'My jobs'], ['fleet', 'Vehicles and drivers']];
+  const tabs = [['alerts', 'Job alerts'], ['jobs', 'My jobs'], ['invoices', 'Invoices'], ['fleet', 'Vehicles and drivers']];
   const docs = S.data.alerts?.company?.docsValid;
   return `<div class="phead"><h2 style="margin:0">${h(S.user.companyName)}</h2><div class="subtabs" style="margin:0">${tabs.map(([k, l]) => `<button data-a="ptab" data-v="${k}" class="${S.ptab === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
   ${docs === false ? '<div class="note bad">Your insurance document has expired. You can still quote, but you can’t be awarded jobs until it’s renewed.</div>' : ''}
-  ${S.ptab === 'alerts' ? pAlerts() : S.ptab === 'jobs' ? pJobs() : pFleet()}`;
+  ${S.ptab === 'alerts' ? pAlerts() : S.ptab === 'jobs' ? pJobs() : S.ptab === 'invoices' ? pInvoices() : pFleet()}`;
 }
 
 function quoteForm(j, trucks, via) {
   const w = j.gvwKg || j.kerbKg || 0;
   return `<form class="form" data-f="quote" data-v="${j.id}" data-via="${via}"><h3>Send your quote</h3><div class="g4">
-  <label>Price (£)<input name="price" type="number" min="1" step="0.01" required inputmode="decimal" placeholder="185"></label><label>ETA (minutes)<input name="etaMin" type="number" min="1" required inputmode="numeric" placeholder="25"></label>
+  <label>Price (£, excluding VAT)<input name="price" type="number" min="1" step="0.01" required inputmode="decimal" placeholder="185"></label><label>ETA (minutes)<input name="etaMin" type="number" min="1" required inputmode="numeric" placeholder="25"></label>
   <label style="grid-column:span 2">Truck<select name="truckId" required>${trucks.map(t => `<option value="${t.id}">${h(t.reg)} · ${h(t.type)}${w > t.capacity_kg ? ' (over capacity for this vehicle)' : ''}</option>`).join('')}</select></label></div>
   ${j.paxGo ? `<fieldset><legend>Passengers: ${j.paxGo} ${j.paxGo == 1 ? 'person needs' : 'people need'} transport (${h(paxText(j))})</legend><label class="ck"><input type="radio" name="paxYes" value="yes" required> Yes, we’ll take passengers to the drop-off</label><label class="ck"><input type="radio" name="paxYes" value="no"> No, they’ll need a taxi</label>
   <label class="ck">How many? <input type="number" name="paxN" min="1" max="${j.paxGo}" value="${Math.min(j.paxGo, trucks[0]?.seats || 1)}" inputmode="numeric" style="width:80px"></label></fieldset>` : ''}
@@ -278,7 +405,9 @@ function pFleet() {
   <div class="card"><h3>Drivers</h3>${d.drivers.map(x => `<div class="li"><i class="ti ti-user"></i><b>${h(x.name)}</b><span class="mut">${h(x.phone || '')} · ${h(x.email || x.username)}</span></div>`).join('') || '<p class="mut sm">No drivers yet.</p>'}
   ${S.creds?.driver ? `<div class="note ok">Driver login: <code>${h(S.creds.driver.email || S.creds.driver.username)}</code>${S.creds.driver.email ? ` (or <code>${h(S.creds.driver.username)}</code>)` : ''}, temporary password <code>${h(S.creds.driver.tempPassword)}</code>. ${S.cfg.messaging ? 'Also sent to their phone.' : 'Messaging isn’t connected yet, so give it to them yourself.'}</div>` : ''}
   <form class="form" data-f="adddriver" style="margin-top:12px"><div class="g2"><label>Name<input name="name" required placeholder="Jo Turner"></label><label>Mobile<input name="phone" required inputmode="tel" placeholder="07700 900444"></label><label style="grid-column:1/-1">Email (optional, for logging in)<input name="email" type="email" autocomplete="off" placeholder="jo@hilltoprecovery.co.uk"></label></div><div><button class="btn">Add driver</button></div></form>
-  <p class="mut sm">Each driver gets their own login and sees only the jobs assigned to them.</p></div></div>`;
+  <p class="mut sm">Each driver gets their own login and sees only the jobs assigned to them.</p></div></div>
+  <form class="card form" data-f="codetails"><h3>Company details for invoices</h3><p class="mut sm">These appear on the self-billed invoices the control room issues to you. VAT is added only if you give a VAT number.</p>
+  <div class="g2"><label>Business address<textarea name="address" rows="2">${h(S.data.me?.address || '')}</textarea></label><label>VAT number (leave blank if not VAT registered)<input name="vatNumber" value="${h(S.data.me?.vatNumber || '')}" placeholder="GB123456789"></label></div><div><button class="btn">Save details</button></div></form>`;
 }
 
 // ---------- driver app ----------
@@ -444,6 +573,34 @@ async function setPin(lat, lng) {
 }
 
 const A = {
+  makeInv: d => busy(async () => { const r = await api('POST', `/api/incidents/${d.v}/invoice`); toast(`Invoice ${r.number} created`); await reload(); }),
+  bulkInv: () => busy(async () => {
+    const r = await api('POST', '/api/invoices/bulk');
+    toast(`${r.created.length} invoice${r.created.length === 1 ? '' : 's'} created${r.skipped.length ? `, ${r.skipped.length} skipped (${r.skipped.map(x => `${x.ref}: ${x.reason}`).join('; ')})` : ''}`);
+    await reload();
+  }),
+  viewInv: d => busy(async () => { S.doc = { kind: 'invoice', data: await api('GET', `/api/invoices/${d.v}`) }; render(); scrollTo(0, 0); }),
+  closeDoc: async () => { S.doc = null; await reload(); },
+  invPaid: d => busy(async () => { await api('POST', `/api/invoices/${d.v}/paid`); S.doc.data = await api('GET', `/api/invoices/${d.v}`); toast('Marked as paid'); render(); }),
+  invVoid: d => { S.modal = { kind: 'reason', on: 'void', id: d.v, title: 'Void this invoice', ok: 'Void invoice' }; render(); },
+  statement: () => busy(async () => {
+    const m = $('#stmtMonth')?.value || ym();
+    S.stmtMonth = m;
+    const r = monthRange(m);
+    const q = new URLSearchParams({ from: r.from, to: r.to });
+    if (S.user.role === 'control') q.set('companyId', S.invF.companyId);
+    S.doc = { kind: 'statement', data: await api('GET', `/api/statement?${q}`) }; render(); scrollTo(0, 0);
+  }),
+  repPreset: async d => { S.repF.preset = d.v; await reload(); },
+  csv: () => {
+    const cols = [['ref', 'Job'], ['createdAt', 'Logged'], ['type', 'Type'], ['status', 'Status'], ['make', 'Make'], ['reg', 'Registration'], ['pickup', 'Pickup'], ['drop', 'Drop-off'], ['company', 'Recovery company'], ['price', 'Price'], ['extras', 'Extras'], ['total', 'Total ex VAT'], ['vat', 'VAT invoiced'], ['invoice', 'Invoice'], ['invoiceStatus', 'Invoice status'], ['paid', 'Paid']];
+    const cell = (k, v) => { const x = k === 'createdAt' ? new Date(v).toLocaleString('en-GB') : k === 'paid' ? (v ? 'Yes' : 'No') : k === 'type' || k === 'status' ? (LB[v] && k === 'status' ? LB[v] : cap(v)) : v ?? ''; const t = String(x); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+    const csv = [cols.map(c => c[1]).join(','), ...S.data.report.jobs.map(j => cols.map(([k]) => cell(k, j[k])).join(','))].join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' }));
+    a.download = `recoveryhub-jobs-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+  },
   fs: d => {
     const i = Math.max(0, Math.min(SCALES.length - 1, SCALES.indexOf(S.scale) + Number(d.v)));
     S.scale = SCALES[i];
@@ -556,6 +713,8 @@ const A = {
 };
 
 const F = {
+  settings: async (f, v, fd) => busy(async () => { S.data.settings = await api('POST', '/api/settings', Object.fromEntries(fd)); toast('Billing details saved'); render(); }),
+  codetails: async (f, v, fd) => busy(async () => { await api('POST', '/api/portal/company', Object.fromEntries(fd)); toast('Details saved'); await reload(); }),
   login: async (f, v) => busy(async () => {
     const r = await api('POST', '/api/login', { username: v('u'), password: v('p') });
     setToken(r.token);
@@ -586,6 +745,7 @@ const F = {
     if (m.on === 'withdraw') await api('POST', m.via === 'link' ? `/api/link/${linkToken}/withdraw` : `/api/portal/incidents/${m.id}/withdraw`, { reason: r });
     if (m.on === 'handback') await api('POST', `/api/portal/jobs/${m.id}/handback`, { reason: r });
     if (m.on === 'flag') await api('POST', `/api/driver/jobs/${m.id}/flag`, { stage: m.stage, reason: r });
+    if (m.on === 'void') { await api('POST', `/api/invoices/${m.id}/void`, { reason: r }); S.doc = { kind: 'invoice', data: await api('GET', `/api/invoices/${m.id}`) }; }
     S.modal = null; toast('Done'); await reload();
   }, '#rerr'),
   change: async (f, v, fd) => busy(async () => { await api('POST', `/api/portal/jobs/${S.modal.id}/change`, Object.fromEntries(fd)); S.modal = null; toast('Request sent to the control room'); await reload(); }, '#rerr'),
@@ -649,6 +809,8 @@ document.addEventListener('change', async e => {
     await reload();
     return;
   }
+  if (t.dataset.ch === 'invF') { S.invF[t.dataset.k] = t.value; await busy(reload); return; }
+  if (t.dataset.ch === 'repF') { S.repF[t.dataset.k] = t.value; await busy(reload); return; }
   if (t.dataset.ch === 'assignDriver') await busy(async () => { await api('POST', `/api/portal/jobs/${t.dataset.v}/assign`, { driverId: t.value ? Number(t.value) : null }); toast('Driver assigned and sent the job'); await reload(); });
   if (t.dataset.ch === 'assignTruck') await busy(async () => { await api('POST', `/api/portal/jobs/${t.dataset.v}/assign`, { truckId: Number(t.value) }); toast('Truck assigned'); await reload(); });
 });

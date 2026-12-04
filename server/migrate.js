@@ -13,6 +13,8 @@ async function addColumnIfMissing(table, column, type) {
 export async function migrate({ quiet = false } = {}) {
   for (const sql of schemaStatements(db.dialect)) await db.exec(sql);
   await addColumnIfMissing('users', 'email', 'VARCHAR(160) NULL');
+  await addColumnIfMissing('companies', 'address', 'VARCHAR(255) NULL');
+  await addColumnIfMissing('companies', 'vat_number', 'VARCHAR(40) NULL');
   try { await db.exec('CREATE UNIQUE INDEX idx_users_email ON users (email)'); } catch { /* index already exists */ }
   const admins = await db.get("SELECT COUNT(*) AS n FROM users WHERE role = 'control'");
   if (!Number(admins.n)) {

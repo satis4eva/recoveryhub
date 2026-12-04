@@ -28,13 +28,13 @@ async function loadUser(ctx) {
   if (!u) fail(401, 'Please log in');
   return { id: u.id, role: u.role, companyId: u.company_id, name: u.name, phone: u.phone, email: u.email, mustChange: !!u.must_change_password };
 }
-const as = (roles, fn) => async ctx => {
+export const as = (roles, fn) => async ctx => {
   ctx.user = await loadUser(ctx);
   if (!roles.includes(ctx.user.role)) fail(403, 'You don’t have access to this');
   return fn(ctx);
 };
-const control = fn => as(['control'], fn);
-const company = fn => as(['company'], fn);
+export const control = fn => as(['control'], fn);
+export const company = fn => as(['company'], fn);
 const driver = fn => as(['driver'], fn);
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -149,7 +149,9 @@ router.post('/api/incidents/:id/paid', control(async ({ params, user }) => {
   const inc = await getIncident(params.id);
   if (!inc.company_id) fail(409, 'This job hasn’t been awarded');
   if (inc.paid_at) fail(409, 'Already marked as paid');
-  await update('incidents', inc.id, { paid_at: now() });
+  const t = now();
+  await update('incidents', inc.id, { paid_at: t });
+  await db.run("UPDATE invoices SET status = 'paid', paid_at = ? WHERE incident_id = ? AND status = 'issued'", [t, inc.id]);
   await audit(inc.id, user.name, 'Marked as paid');
   return { ok: true };
 }));
@@ -214,7 +216,7 @@ router.get('/api/companies', control(async () => {
     FROM companies c ORDER BY c.name`);
   return rows.map(c => ({
     id: c.id, name: c.name, area: c.area, phone: c.phone, alertChannel: c.alert_channel, docsValid: !!c.docs_valid,
-    docsExpiry: c.docs_expiry, rating: c.rating, active: !!c.active, trucks: Number(c.trucks), drivers: Number(c.drivers), login: c.login, loginEmail: c.login_email,
+    docsExpiry: c.docs_expiry, address: c.address, vatNumber: c.vat_number, rating: c.rating, active: !!c.active, trucks: Number(c.trucks), drivers: Number(c.drivers), login: c.login, loginEmail: c.login_email,
   }));
 }));
 
@@ -226,7 +228,7 @@ router.post('/api/companies', control(async ({ body, user }) => {
   const base = await geocode(body.baseAddress || body.area);
   const id = await insert('companies', {
     name, area: clean.str(body.area, 200), phone, alert_channel: body.alertChannel === 'whatsapp' ? 'whatsapp' : 'sms',
-    docs_valid: 1, docs_expiry: clean.str(body.docsExpiry, 20), base_address: clean.str(body.baseAddress), base_lat: base?.lat ?? null, base_lng: base?.lng ?? null,
+    docs_valid: 1, docs_expiry: clean.str(body.docsExpiry, 20), address: clean.str(body.address), vat_number: clean.str(body.vatNumber, 40), base_address: clean.str(body.baseAddress), base_lat: base?.lat ?? null, base_lng: base?.lng ?? null,
     created_at: now(),
   });
   const username = await uniqueUsername(name.replace(/\b(ltd|limited|recovery)\b/gi, '') + ' admin');

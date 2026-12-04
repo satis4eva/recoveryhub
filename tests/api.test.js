@@ -216,3 +216,50 @@ test('change password and vehicle lookup fallback', async () => {
   const cfg = await ok(api('GET', '/api/config'));
   assert.equal(cfg.vehicleTypes.length, 8);
 });
+
+test('self-billed invoices, statements and the jobs and spend report', async () => {
+  assert.equal((await api('POST', `/api/incidents/${S.inc}/invoice`, {}, S.admin)).status, 409, 'needs billing settings');
+  await ok(api('POST', '/api/settings', { billName: 'Acme Assist Ltd', billAddress: '1 High St, London', billVat: 'GB123456789', paymentTermsDays: 30, vatRate: 20 }, S.admin));
+  const inv = await ok(api('POST', `/api/incidents/${S.inc}/invoice`, {}, S.admin));
+  assert.match(inv.number, /^SB-\d{6}$/);
+  assert.equal((await api('POST', `/api/incidents/${S.inc}/invoice`, {}, S.admin)).status, 409, 'one live invoice per job');
+  let v = await ok(api('GET', `/api/invoices/${inv.id}`, null, S.admin));
+  assert.equal(v.net, 175, 'agreed price 150 + approved extra 25');
+  assert.equal(v.vat, 0, 'no VAT without a VAT number');
+  assert.equal(v.status, 'paid', 'job was already paid');
+  assert.equal(v.lines.length, 2);
+  assert.equal(v.customer.name, 'Acme Assist Ltd');
+
+  await ok(api('POST', `/api/invoices/${inv.id}/void`, { reason: 'Wrong VAT' }, S.admin));
+  await ok(api('POST', '/api/portal/company', { address: '2 Depot Rd, Surrey', vatNumber: 'GB987654321' }, S.company));
+  const inv2 = await ok(api('POST', `/api/incidents/${S.inc}/invoice`, {}, S.admin));
+  v = await ok(api('GET', `/api/invoices/${inv2.id}`, null, S.company));
+  assert.equal(v.vat, 35);
+  assert.equal(v.total, 210);
+  assert.equal(v.supplier.vatNumber, 'GB987654321');
+  assert.equal((await api('GET', `/api/invoices/${inv2.id}`, null, S.company2)).status, 403);
+  assert.equal((await api('POST', `/api/invoices/${inv2.id}/paid`, {}, S.company)).status, 403);
+
+  const mine = await ok(api('GET', '/api/portal/invoices', null, S.company));
+  assert.equal(mine.invoices.length, 2);
+  const list = await ok(api('GET', '/api/invoices?status=void', null, S.admin));
+  assert.equal(list.invoices.length, 1);
+  const bulk = await ok(api('POST', '/api/invoices/bulk', {}, S.admin));
+  assert.deepEqual(bulk.created, []);
+
+  const from = Date.now() - 86400000;
+  const to = Date.now() + 86400000;
+  const st = await ok(api('GET', `/api/statement?from=${from}&to=${to}`, null, S.company));
+  assert.equal(st.invoices.length, 2);
+  assert.equal(st.totals.total, 210, 'void invoice excluded from totals');
+  assert.equal(st.totals.paid, 210);
+
+  const rep = await ok(api('GET', `/api/reports?from=${from}&to=${to}`, null, S.admin));
+  assert.equal(rep.summary.jobs, 3);
+  assert.equal(rep.summary.delivered, 1);
+  assert.equal(rep.summary.spend, 175);
+  assert.equal(rep.summary.cancelled, 1);
+  assert.equal(rep.byCompany.find(c => c.name === 'Swift Recovery Ltd').spend, 175);
+  assert.equal(rep.jobs.find(j => j.id === S.inc).invoice, inv2.number);
+  assert.equal((await api('GET', '/api/reports', null, S.company)).status, 403);
+});

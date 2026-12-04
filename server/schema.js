@@ -238,6 +238,28 @@ const T = {
       created_at BIGINT NOT NULL`,
     idx: ['incident_id'],
   },
+  invoices: {
+    cols: `
+      number VARCHAR(30) NOT NULL UNIQUE,
+      incident_id INT NOT NULL,
+      company_id INT NOT NULL,
+      status VARCHAR(20) NOT NULL,
+      issue_date BIGINT NOT NULL,
+      due_date BIGINT NOT NULL,
+      net DECIMAL(10,2) NOT NULL,
+      vat_rate DECIMAL(5,2) NOT NULL DEFAULT 0,
+      vat DECIMAL(10,2) NOT NULL DEFAULT 0,
+      total DECIMAL(10,2) NOT NULL,
+      line_items TEXT NOT NULL,
+      supplier TEXT NOT NULL,
+      customer TEXT NOT NULL,
+      note TEXT NULL,
+      paid_at BIGINT NULL,
+      void_reason VARCHAR(255) NULL,
+      created_by VARCHAR(160) NOT NULL,
+      created_at BIGINT NOT NULL`,
+    idx: ['incident_id', 'company_id', 'issue_date'],
+  },
   settings: {
     cols: `
       name VARCHAR(80) NOT NULL UNIQUE,

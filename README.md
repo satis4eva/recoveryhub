@@ -12,6 +12,14 @@ Vehicle recovery dispatch platform. A control room logs breakdowns and accidents
 | Customer | SMS link `/c/…` | Share exact location or drop a pin, add photos, passengers and notes, track the truck and ETA, sign remotely after a text code if they couldn't at the roadside, view and print the job sheet. |
 | Drop-off site | SMS link `/s/…` | After an unattended drop-off, check the delivery notes and damage sheet and sign to confirm receipt. |
 
+**Invoicing and reports**
+
+- Self-billed invoices from each recovery company to the client, created per delivered job or in bulk from the agreed price plus approved extras. VAT is added at the rate in Settings only when the recovery company has a VAT number. Invoices are numbered `SB-000001` onwards and can be marked paid or voided, never edited. A voided job can be invoiced again.
+- Printable invoices and monthly statements for the control room and each recovery company (Print or save as PDF).
+- Jobs and spend report: filter by date, company and status; totals, breakdowns by company, month and type; CSV download.
+- Billing details (client name, address, VAT number, payment terms, VAT rate, self-billing wording) under Settings. Self-billing needs a written agreement with each recovery company; check the invoice wording with an accountant.
+- Quote prices exclude VAT.
+
 Rules enforced on the server: the vehicle can't be loaded without a damage sheet, a collection signature (or flagged reason) and confirmed passengers; the damage sheet locks once collection is signed or flagged; delivery needs a note first; photos, notes, signatures and the audit log can be added to but never edited or deleted; companies with expired documents can quote but can't be awarded; customer details are hidden from companies until they're awarded.
 
 ## Stack
