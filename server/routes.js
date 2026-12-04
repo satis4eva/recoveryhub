@@ -26,7 +26,7 @@ async function loadUser(ctx) {
   if (!p) fail(401, 'Please log in');
   const u = await db.get('SELECT * FROM users WHERE id = ? AND active = 1', [p.uid]);
   if (!u) fail(401, 'Please log in');
-  return { id: u.id, role: u.role, companyId: u.company_id, name: u.name, phone: u.phone, mustChange: !!u.must_change_password };
+  return { id: u.id, role: u.role, companyId: u.company_id, name: u.name, phone: u.phone, email: u.email, mustChange: !!u.must_change_password };
 }
 const as = (roles, fn) => async ctx => {
   ctx.user = await loadUser(ctx);
@@ -36,6 +36,15 @@ const as = (roles, fn) => async ctx => {
 const control = fn => as(['control'], fn);
 const company = fn => as(['company'], fn);
 const driver = fn => as(['driver'], fn);
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+async function cleanEmail(v, required) {
+  const e = String(v || '').trim().toLowerCase();
+  if (!e) { if (required) fail(400, 'Email is required'); return null; }
+  if (!EMAIL_RE.test(e) || e.length > 160) fail(400, 'Enter a valid email address');
+  if (await db.get('SELECT id FROM users WHERE email = ?', [e])) fail(409, 'That email is already used by another login');
+  return e;
+}
 
 async function uniqueUsername(base) {
   const root = String(base).toLowerCase().replace(/[^a-z0-9]+/g, '.').replace(/^\.|\.$/g, '').slice(0, 30) || 'user';
@@ -56,8 +65,8 @@ router.get('/api/config', async () => ({
 router.post('/api/login', async ({ req, body }) => {
   const username = String(body.username || '').trim().toLowerCase();
   if (!loginLimit(`${clientIp(req)}|${username}`)) fail(429, 'Too many attempts. Try again in 15 minutes.');
-  const u = await db.get('SELECT * FROM users WHERE username = ? AND active = 1', [username]);
-  if (!u || !(await checkPassword(String(body.password || ''), u.password_hash))) fail(401, 'Wrong username or password');
+  const u = username ? await db.get('SELECT * FROM users WHERE (username = ? OR email = ?) AND active = 1', [username, username]) : null;
+  if (!u || !(await checkPassword(String(body.password || ''), u.password_hash))) fail(401, 'Wrong email, username or password');
   const co = await getCompany(u.company_id);
   return {
     token: signToken({ uid: u.id }),
@@ -200,11 +209,12 @@ router.get('/api/companies', control(async () => {
   const rows = await db.all(`SELECT c.*,
       (SELECT COUNT(*) FROM trucks t WHERE t.company_id = c.id AND t.active = 1) AS trucks,
       (SELECT COUNT(*) FROM users u WHERE u.company_id = c.id AND u.role = 'driver' AND u.active = 1) AS drivers,
-      (SELECT username FROM users u WHERE u.company_id = c.id AND u.role = 'company' ORDER BY u.id LIMIT 1) AS login
+      (SELECT username FROM users u WHERE u.company_id = c.id AND u.role = 'company' ORDER BY u.id LIMIT 1) AS login,
+      (SELECT email FROM users u WHERE u.company_id = c.id AND u.role = 'company' ORDER BY u.id LIMIT 1) AS login_email
     FROM companies c ORDER BY c.name`);
   return rows.map(c => ({
     id: c.id, name: c.name, area: c.area, phone: c.phone, alertChannel: c.alert_channel, docsValid: !!c.docs_valid,
-    docsExpiry: c.docs_expiry, rating: c.rating, active: !!c.active, trucks: Number(c.trucks), drivers: Number(c.drivers), login: c.login,
+    docsExpiry: c.docs_expiry, rating: c.rating, active: !!c.active, trucks: Number(c.trucks), drivers: Number(c.drivers), login: c.login, loginEmail: c.login_email,
   }));
 }));
 
@@ -212,6 +222,7 @@ router.post('/api/companies', control(async ({ body, user }) => {
   const name = clean.str(body.name, 160);
   const phone = clean.str(body.phone, 40);
   if (!name || !phone) fail(400, 'Company name and mobile are required');
+  const email = await cleanEmail(body.email, true);
   const base = await geocode(body.baseAddress || body.area);
   const id = await insert('companies', {
     name, area: clean.str(body.area, 200), phone, alert_channel: body.alertChannel === 'whatsapp' ? 'whatsapp' : 'sms',
@@ -220,11 +231,11 @@ router.post('/api/companies', control(async ({ body, user }) => {
   });
   const username = await uniqueUsername(name.replace(/\b(ltd|limited|recovery)\b/gi, '') + ' admin');
   const pw = tempPassword();
-  await insert('users', { role: 'company', company_id: id, name: `${name} admin`, username, phone, password_hash: await hashPassword(pw), must_change_password: 1, created_at: now() });
+  await insert('users', { role: 'company', company_id: id, name: `${name} admin`, username, email, phone, password_hash: await hashPassword(pw), must_change_password: 1, created_at: now() });
   await send({ toName: name, toPhone: phone, channel: body.alertChannel === 'whatsapp' ? 'whatsapp' : 'sms',
-    body: `You've been added to ${config.appName}. Log in with username ${username}. Your temporary password is ${pw}`, link: link.app() });
+    body: `You've been added to ${config.appName}. Log in with your email ${email}. Your temporary password is ${pw}`, link: link.app() });
   await audit(null, user.name, `Added recovery company ${name}`);
-  return { id, username, tempPassword: pw };
+  return { id, username, email, tempPassword: pw };
 }));
 
 router.post('/api/companies/:id/docs', control(async ({ params, body, user }) => {
@@ -240,16 +251,17 @@ router.get('/api/messages', control(async () =>
     .map(m => ({ id: m.id, ref: m.ref, to: m.to_name, phone: m.to_phone, channel: m.channel, body: m.body, link: m.link, status: m.status, error: m.error, at: m.created_at }))));
 
 router.get('/api/users', control(async () =>
-  (await db.all("SELECT id, name, username, phone, active FROM users WHERE role = 'control' ORDER BY name")).map(u => ({ ...u, active: !!u.active }))));
+  (await db.all("SELECT id, name, username, email, phone, active FROM users WHERE role = 'control' ORDER BY name")).map(u => ({ ...u, active: !!u.active }))));
 
 router.post('/api/users', control(async ({ body, user }) => {
   const name = clean.str(body.name, 120);
   if (!name) fail(400, 'Name is required');
+  const email = await cleanEmail(body.email, false);
   const username = await uniqueUsername(body.username || name);
   const pw = tempPassword();
-  await insert('users', { role: 'control', name, username, phone: clean.str(body.phone, 40), password_hash: await hashPassword(pw), must_change_password: 1, created_at: now() });
+  await insert('users', { role: 'control', name, username, email, phone: clean.str(body.phone, 40), password_hash: await hashPassword(pw), must_change_password: 1, created_at: now() });
   await audit(null, user.name, `Added control room user ${name}`);
-  return { username, tempPassword: pw };
+  return { username, email, tempPassword: pw };
 }));
 
 // ---------- recovery company portal ----------
@@ -360,7 +372,7 @@ router.post('/api/portal/jobs/:id/photos', company(async ({ params, body, user }
 
 router.get('/api/portal/fleet', company(async ({ user }) => ({
   trucks: await db.all('SELECT id, reg, type, seats, capacity_kg FROM trucks WHERE company_id = ? AND active = 1 ORDER BY reg', [user.companyId]),
-  drivers: await db.all("SELECT id, name, phone, username FROM users WHERE company_id = ? AND role = 'driver' AND active = 1 ORDER BY name", [user.companyId]),
+  drivers: await db.all("SELECT id, name, phone, username, email FROM users WHERE company_id = ? AND role = 'driver' AND active = 1 ORDER BY name", [user.companyId]),
 })));
 
 router.post('/api/portal/trucks', company(async ({ body, user }) => {
@@ -377,11 +389,12 @@ router.post('/api/portal/drivers', company(async ({ body, user }) => {
   const name = clean.str(body.name, 120);
   const phone = clean.str(body.phone, 40);
   if (!name || !phone) fail(400, 'Name and mobile are required');
+  const email = await cleanEmail(body.email, false);
   const username = await uniqueUsername(name);
   const pw = tempPassword();
-  await insert('users', { role: 'driver', company_id: user.companyId, name, username, phone, password_hash: await hashPassword(pw), must_change_password: 1, created_at: now() });
-  await send({ toName: name, toPhone: phone, body: `You've been added as a driver on ${config.appName}. Username ${username}, temporary password ${pw}. Open the app:`, link: link.app() });
-  return { username, tempPassword: pw };
+  await insert('users', { role: 'driver', company_id: user.companyId, name, username, email, phone, password_hash: await hashPassword(pw), must_change_password: 1, created_at: now() });
+  await send({ toName: name, toPhone: phone, body: `You've been added as a driver on ${config.appName}. Log in with ${email || `username ${username}`}, temporary password ${pw}. Open the app:`, link: link.app() });
+  return { username, email, tempPassword: pw };
 }));
 
 // ---------- driver app ----------

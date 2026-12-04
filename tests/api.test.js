@@ -39,10 +39,14 @@ test('logins, companies, fleet', async () => {
   assert.equal((await api('GET', '/api/incidents')).status, 401);
   assert.equal((await api('POST', '/api/login', { username: 'admin', password: 'nope' })).status, 401);
   S.admin = await login('admin', 'admin-password-123');
-  const co = await ok(api('POST', '/api/companies', { name: 'Swift Recovery Ltd', area: 'Surrey', phone: '07700900100', alertChannel: 'whatsapp' }, S.admin));
-  const co2 = await ok(api('POST', '/api/companies', { name: 'Metro Breakdown', area: 'Croydon', phone: '07700900400' }, S.admin));
+  assert.equal((await api('POST', '/api/companies', { name: 'No Email Ltd', phone: '07700900999' }, S.admin)).status, 400, 'email required');
+  const co = await ok(api('POST', '/api/companies', { name: 'Swift Recovery Ltd', area: 'Surrey', phone: '07700900100', alertChannel: 'whatsapp', email: 'Office@Swift.example' }, S.admin));
+  assert.equal(co.email, 'office@swift.example');
+  assert.equal((await api('POST', '/api/companies', { name: 'Copycat', phone: '07700900998', email: 'office@swift.example' }, S.admin)).status, 409, 'duplicate email');
+  const co2 = await ok(api('POST', '/api/companies', { name: 'Metro Breakdown', area: 'Croydon', phone: '07700900400', email: 'ops@metro.example' }, S.admin));
   S.coId = co.id; S.co2Id = co2.id;
-  S.company = await login(co.username, co.tempPassword);
+  S.company = await login('OFFICE@swift.example', co.tempPassword);
+  assert.ok(await login(co.username, co.tempPassword), 'username still works');
   S.company2 = await login(co2.username, co2.tempPassword);
   await ok(api('POST', '/api/portal/trucks', { reg: 'wx21 klp', type: 'Flatbed 7.5t', seats: 2 }, S.company));
   await ok(api('POST', '/api/portal/trucks', { reg: 'CR18 MTB', type: 'Spectacle lift', seats: 1 }, S.company2));

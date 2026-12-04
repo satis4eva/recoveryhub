@@ -64,7 +64,7 @@ function vTop() {
 
 function vLogin() {
   return `<div class="login"><div class="card"><h1>Recovery<span style="color:var(--amber)">Hub</span></h1><p class="mut">Log in to the control room, your recovery company portal or the driver app.</p>
-  <form class="form" data-f="login"><label>Username<input name="u" autocomplete="username" autocapitalize="none" required></label><label>Password<input name="p" type="password" autocomplete="current-password" required></label><p class="err" id="lerr"></p><button class="btn pri">Log in</button></form></div></div>`;
+  <form class="form" data-f="login"><label>Email or username<input name="u" type="text" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" required></label><label>Password<input name="p" type="password" autocomplete="current-password" required></label><p class="err" id="lerr"></p><button class="btn pri">Log in</button></form></div></div>`;
 }
 
 // ---------- control room ----------
@@ -181,12 +181,13 @@ function taxiCard(j) {
 function cCompanies() {
   const cs = S.data.companies || [];
   return `<div class="card"><div class="ch"><h3>Recovery companies</h3></div>${cs.length ? `<table class="stack"><thead><tr><th>Company</th><th>Coverage</th><th>Login</th><th>Fleet</th><th class="num">Rating</th><th>Documents</th></tr></thead><tbody>
-  ${cs.map(c => `<tr><td><b>${h(c.name)}</b><div class="mut sm">${h(c.phone)} · alerts by ${h(c.alertChannel === 'whatsapp' ? 'WhatsApp' : 'SMS')}</div></td><td>${h(c.area || '')}</td><td><code>${h(c.login || '')}</code></td><td>${c.trucks} trucks · ${c.drivers} drivers</td><td class="num">${c.rating ? Number(c.rating).toFixed(1) : 'New'}</td>
+  ${cs.map(c => `<tr><td><b>${h(c.name)}</b><div class="mut sm">${h(c.phone)} · alerts by ${h(c.alertChannel === 'whatsapp' ? 'WhatsApp' : 'SMS')}</div></td><td>${h(c.area || '')}</td><td>${c.loginEmail ? `${h(c.loginEmail)}<div class="mut sm">or ${h(c.login || '')}</div>` : `<code>${h(c.login || '')}</code>`}</td><td>${c.trucks} trucks · ${c.drivers} drivers</td><td class="num">${c.rating ? Number(c.rating).toFixed(1) : 'New'}</td>
   <td><button class="tag tb ${c.docsValid ? 'ok' : 'bad'}" data-a="docs" data-v="${c.id}" data-on="${c.docsValid ? 0 : 1}">${c.docsValid ? 'Valid' : 'Expired'}</button></td></tr>`).join('')}</tbody></table>` : '<p class="mut">No recovery companies yet. Add the first one below.</p>'}
   <p class="mut sm">Tap a document status to switch it. Companies with expired documents can still quote, but can’t be awarded jobs.</p></div>
-  <form class="card form" data-f="addco"><h3>Add a recovery company</h3>${S.creds?.co ? `<div class="note ok">Login created: username <code>${h(S.creds.co.username)}</code>, temporary password <code>${h(S.creds.co.tempPassword)}</code>. It has also been sent to them by message. They’ll set their own password when they log in.</div>` : ''}
+  <form class="card form" data-f="addco"><h3>Add a recovery company</h3>${S.creds?.co ? `<div class="note ok">Login created: they log in with <code>${h(S.creds.co.email)}</code> (or username <code>${h(S.creds.co.username)}</code>), temporary password <code>${h(S.creds.co.tempPassword)}</code>. ${S.cfg.messaging ? 'It has also been sent to their mobile.' : 'Messaging isn’t connected yet, so send it to them yourself.'} They’ll set their own password when they log in.</div>` : ''}
   <div class="g2"><label>Company name<input name="name" required placeholder="Hilltop Recovery"></label><label>Coverage area<input name="area" placeholder="Kingston and Epsom"></label>
   <label>Base address or postcode (for distances)<input name="baseAddress" placeholder="KT1 1AA"></label><label>Mobile for job alerts<input name="phone" required inputmode="tel" placeholder="07700 900333"></label>
+  <label>Login email<input name="email" type="email" required autocomplete="off" placeholder="office@hilltoprecovery.co.uk"></label>
   <label>Alerts by<select name="alertChannel"><option value="whatsapp">WhatsApp</option><option value="sms">SMS</option></select></label><label>Insurance expiry date<input name="docsExpiry" type="date"></label></div><div><button class="btn pri">Create company and login</button></div></form>`;
 }
 
@@ -200,9 +201,9 @@ function cMessages() {
 
 function cUsers() {
   const us = S.data.users || [];
-  return `<div class="card"><h3>Control room users</h3>${us.map(u => `<div class="li"><i class="ti ti-user"></i><b>${h(u.name)}</b><span class="mut">${h(u.username)}</span></div>`).join('')}</div>
-  <form class="card form" data-f="adduser"><h3>Add a control room user</h3>${S.creds?.user ? `<div class="note ok">Login created: username <code>${h(S.creds.user.username)}</code>, temporary password <code>${h(S.creds.user.tempPassword)}</code>. Give it to them directly.</div>` : ''}
-  <div class="g2"><label>Name<input name="name" required></label><label>Mobile<input name="phone" inputmode="tel"></label></div><div><button class="btn pri">Create login</button></div></form>`;
+  return `<div class="card"><h3>Control room users</h3>${us.map(u => `<div class="li"><i class="ti ti-user"></i><b>${h(u.name)}</b><span class="mut">${h(u.email || u.username)}</span></div>`).join('')}</div>
+  <form class="card form" data-f="adduser"><h3>Add a control room user</h3>${S.creds?.user ? `<div class="note ok">Login created: <code>${h(S.creds.user.email || S.creds.user.username)}</code>${S.creds.user.email ? ` (or username <code>${h(S.creds.user.username)}</code>)` : ''}, temporary password <code>${h(S.creds.user.tempPassword)}</code>. Give it to them directly.</div>` : ''}
+  <div class="g2"><label>Name<input name="name" required></label><label>Email<input name="email" type="email" autocomplete="off"></label><label>Mobile<input name="phone" inputmode="tel"></label></div><div><button class="btn pri">Create login</button></div></form>`;
 }
 
 // ---------- recovery company portal ----------
@@ -264,9 +265,9 @@ function pFleet() {
   return `<div class="g2" style="align-items:start"><div class="card"><h3>Vehicles</h3>${d.trucks.map(t => `<div class="li"><i class="ti ti-truck"></i><b>${h(t.reg)}</b><span class="mut">${h(t.type)} · ${t.seats} seat${t.seats == 1 ? '' : 's'} · carries up to ${kg(t.capacity_kg)}</span></div>`).join('') || '<p class="mut sm">No vehicles yet.</p>'}
   <form class="form" data-f="addtruck" style="margin-top:12px"><div class="g2"><label>Registration<input name="reg" required placeholder="AB12 CDE"></label><label>Type<select name="type"><option>Flatbed 3.5t</option><option>Flatbed 7.5t</option><option>Flatbed 12t</option><option>Spectacle lift</option><option>HGV recovery</option></select></label>
   <label>Passenger seats<select name="seats">${[0, 1, 2, 3, 4].map(n => `<option ${n === 2 ? 'selected' : ''}>${n}</option>`).join('')}</select></label><label>Maximum load (kg, optional)<input name="capacityKg" type="number" min="100" inputmode="numeric" placeholder="Typical for the type"></label></div><div><button class="btn">Add vehicle</button></div></form></div>
-  <div class="card"><h3>Drivers</h3>${d.drivers.map(x => `<div class="li"><i class="ti ti-user"></i><b>${h(x.name)}</b><span class="mut">${h(x.phone || '')} · ${h(x.username)}</span></div>`).join('') || '<p class="mut sm">No drivers yet.</p>'}
-  ${S.creds?.driver ? `<div class="note ok">Driver login: <code>${h(S.creds.driver.username)}</code>, temporary password <code>${h(S.creds.driver.tempPassword)}</code>. Also sent to their phone.</div>` : ''}
-  <form class="form" data-f="adddriver" style="margin-top:12px"><div class="g2"><label>Name<input name="name" required placeholder="Jo Turner"></label><label>Mobile<input name="phone" required inputmode="tel" placeholder="07700 900444"></label></div><div><button class="btn">Add driver</button></div></form>
+  <div class="card"><h3>Drivers</h3>${d.drivers.map(x => `<div class="li"><i class="ti ti-user"></i><b>${h(x.name)}</b><span class="mut">${h(x.phone || '')} · ${h(x.email || x.username)}</span></div>`).join('') || '<p class="mut sm">No drivers yet.</p>'}
+  ${S.creds?.driver ? `<div class="note ok">Driver login: <code>${h(S.creds.driver.email || S.creds.driver.username)}</code>${S.creds.driver.email ? ` (or <code>${h(S.creds.driver.username)}</code>)` : ''}, temporary password <code>${h(S.creds.driver.tempPassword)}</code>. ${S.cfg.messaging ? 'Also sent to their phone.' : 'Messaging isn’t connected yet, so give it to them yourself.'}</div>` : ''}
+  <form class="form" data-f="adddriver" style="margin-top:12px"><div class="g2"><label>Name<input name="name" required placeholder="Jo Turner"></label><label>Mobile<input name="phone" required inputmode="tel" placeholder="07700 900444"></label><label style="grid-column:1/-1">Email (optional, for logging in)<input name="email" type="email" autocomplete="off" placeholder="jo@hilltoprecovery.co.uk"></label></div><div><button class="btn">Add driver</button></div></form>
   <p class="mut sm">Each driver gets their own login and sees only the jobs assigned to them.</p></div></div>`;
 }
 

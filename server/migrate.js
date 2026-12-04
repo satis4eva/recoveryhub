@@ -5,8 +5,15 @@ import { config } from './config.js';
 import { schemaStatements } from './schema.js';
 import { hashPassword } from './auth.js';
 
+async function addColumnIfMissing(table, column, type) {
+  try { await db.get(`SELECT ${column} FROM ${table} LIMIT 1`); }
+  catch { await db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`); }
+}
+
 export async function migrate({ quiet = false } = {}) {
   for (const sql of schemaStatements(db.dialect)) await db.exec(sql);
+  await addColumnIfMissing('users', 'email', 'VARCHAR(160) NULL');
+  try { await db.exec('CREATE UNIQUE INDEX idx_users_email ON users (email)'); } catch { /* index already exists */ }
   const admins = await db.get("SELECT COUNT(*) AS n FROM users WHERE role = 'control'");
   if (!Number(admins.n)) {
     if (!config.admin.password || config.admin.password.length < 10) {
