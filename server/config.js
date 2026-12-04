@@ -12,7 +12,8 @@ export const config = {
 
   db: {
     client: env.DB_CLIENT || 'mysql', // 'mysql' in production, 'sqlite' for local tests
-    host: env.DB_HOST || '127.0.0.1',
+    // "localhost" can resolve to IPv6 (::1), which hosting MySQL users often aren't granted; use IPv4.
+    host: !env.DB_HOST || env.DB_HOST === 'localhost' ? '127.0.0.1' : env.DB_HOST,
     port: Number(env.DB_PORT || 3306),
     user: env.DB_USER || '',
     password: env.DB_PASSWORD || '',
