@@ -1,0 +1,20 @@
+{
+  "name": "recoveryhub",
+  "version": "1.0.0",
+  "description": "Vehicle recovery dispatch platform: control room, recovery company portal, driver app and customer links",
+  "type": "module",
+  "main": "server/index.js",
+  "private": true,
+  "engines": {
+    "node": ">=20.12"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "migrate": "node server/migrate.js",
+    "seed:demo": "node server/seed-demo.js",
+    "test": "node --test --test-concurrency=1 tests/*.test.js"
+  },
+  "dependencies": {
+    "mysql2": "^3.11.0"
+  }
+}

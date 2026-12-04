@@ -1,0 +1,28 @@
+// Creates tables (safe to run repeatedly) and the first control room login from ADMIN_* settings.
+import { pathToFileURL } from 'node:url';
+import { connect, db, insert } from './db.js';
+import { config } from './config.js';
+import { schemaStatements } from './schema.js';
+import { hashPassword } from './auth.js';
+
+export async function migrate({ quiet = false } = {}) {
+  for (const sql of schemaStatements(db.dialect)) await db.exec(sql);
+  const admins = await db.get("SELECT COUNT(*) AS n FROM users WHERE role = 'control'");
+  if (!Number(admins.n)) {
+    if (!config.admin.password || config.admin.password.length < 10) {
+      throw new Error('Set ADMIN_PASSWORD (at least 10 characters) to create the first control room login');
+    }
+    await insert('users', {
+      role: 'control', name: config.admin.name, username: config.admin.username.toLowerCase(),
+      password_hash: await hashPassword(config.admin.password), must_change_password: 0, created_at: Date.now(),
+    });
+    if (!quiet) console.log(`Created control room login "${config.admin.username}"`);
+  }
+  if (!quiet) console.log('Database is up to date');
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  await connect();
+  try { await migrate(); } catch (e) { console.error(e.message); process.exitCode = 1; }
+  await db.close();
+}
