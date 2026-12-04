@@ -21,8 +21,10 @@ export async function migrate({ quiet = false } = {}) {
   if (!quiet) console.log('Database is up to date');
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await connect();
-  try { await migrate(); } catch (e) { console.error(e.message); process.exitCode = 1; }
-  await db.close();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  (async () => {
+    await connect();
+    try { await migrate(); } catch (e) { console.error(e.message); process.exitCode = 1; }
+    await db.close();
+  })();
 }
