@@ -319,13 +319,14 @@ router.post('/api/incidents/:id/collector', control(async ({ params, body, user 
   return { ok: true };
 }));
 
-async function sendPayLink(inc, { amount, link: rawLink }, defaultLink, payee, byName) {
+// Only the link set by the platform admin is sent; a link in the request is ignored.
+async function sendPayLink(inc, { amount }, savedLink, payee, byName) {
   if (inc.status === 'cancelled') fail(409, 'This job is cancelled');
   if (inc.pay_status === 'paid') fail(409, 'The customer has already paid');
   const amt = Number(amount ?? inc.pay_amount);
   if (!(amt > 0 && amt < 100000)) fail(400, 'Enter the amount the customer should pay');
-  const url = checkPayLink(rawLink) || defaultLink;
-  if (!url) fail(400, 'Add a payment link, or save a default one first');
+  const url = savedLink;
+  if (!url) fail(409, 'No payment link is set up for this account yet. Ask the platform admin to add one.');
   await update('incidents', inc.id, { pay_amount: amt, pay_link: url, pay_link_sent_at: now(), pay_status: 'unpaid', updated_at: now() });
   await audit(inc.id, byName, `Payment link sent to the customer: £${r2(amt)} to ${payee} (${new URL(url).host})`);
   await send({ incidentId: inc.id, toName: inc.cust_name, toPhone: inc.cust_phone,

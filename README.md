@@ -23,7 +23,7 @@ Vehicle recovery dispatch platform. A control room logs breakdowns and accidents
 **Customer payments (payment links)**
 
 - On each job the control room chooses who collects from the customer: the control room, the recovery company, or no charge.
-- The control room saves its own payment link under Settings; each recovery company saves its own in its portal (Stripe, SumUp, Square, DPayments or any https link). The collector sends the link with the amount, or pastes a link made for that job. Money goes straight to the collector and never through RecoveryHub.
+- The control room saves its own payment link under Settings; each recovery company saves its own in its portal (Stripe, SumUp, Square, DPayments or any https link). The collector sends the saved link with the amount; other links are not accepted. Money goes straight to the collector and never through RecoveryHub.
 - The customer gets a text and a Pay now button on their tracking page showing the amount, the payee and the payment site. Only https links are accepted, and the control room can switch off a company's link.
 - The collector marks the payment received with the provider's reference. Jobs paid to the recovery company by the customer are left out of the self-billed invoices, and the report shows who collected what.
 - Payment settings are managed only by DBS platform admins, in the control room's Platform tab: the payment link and gateways for the control room and for each recovery company, and switching a company's link off. The first `ADMIN_USERNAME` login becomes the platform admin; platform admins can mark new control room users as platform admins. Other control room users and recovery companies use the links on jobs but can't see or change them.

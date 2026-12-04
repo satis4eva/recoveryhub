@@ -274,12 +274,12 @@ test('customer payment links: collector per job, own links, received with refere
 
   assert.equal((await api('POST', `/api/portal/jobs/${inc.id}/paylink`, { amount: 90 }, S.company)).status, 409, 'collector not chosen yet');
   await ok(api('POST', `/api/incidents/${inc.id}/collector`, { collector: 'company', amount: 108 }, S.admin));
-  assert.equal((await api('POST', `/api/portal/jobs/${inc.id}/paylink`, {}, S.company)).status, 400, 'no link saved');
+  assert.equal((await api('POST', `/api/portal/jobs/${inc.id}/paylink`, { link: 'https://evil.example/pay' }, S.company)).status, 409, 'no saved link, pasted link not accepted');
   assert.equal((await api('POST', '/api/platform/paylink', { owner: `company:${S.coId}`, link: 'http://pay.example/swift' }, S.admin)).status, 400, 'https only');
   assert.equal((await api('POST', '/api/platform/paylink', { owner: `company:${S.coId}`, link: 'https://pay.example/swift' }, S.company)).status, 403, 'companies cannot set links');
   await ok(api('POST', '/api/platform/paylink', { owner: `company:${S.coId}`, link: 'https://pay.example/swift' }, S.admin));
   assert.equal((await api('POST', `/api/incidents/${inc.id}/paylink`, { amount: 108 }, S.admin)).status, 409, 'control room is not the collector');
-  await ok(api('POST', `/api/portal/jobs/${inc.id}/paylink`, {}, S.company));
+  await ok(api('POST', `/api/portal/jobs/${inc.id}/paylink`, { link: 'https://evil.example/pay' }, S.company));
 
   const custToken = (await db.get('SELECT customer_token FROM incidents WHERE id = ?', [inc.id])).customer_token;
   const view = await ok(api('GET', `/api/link/${custToken}`));

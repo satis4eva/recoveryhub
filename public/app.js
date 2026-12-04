@@ -133,8 +133,8 @@ function custPayCard(j, ctx) {
     body += paid ? `<div class="note ok">Paid ${money(p.amount)} to ${h(p.payee)} · reference ${h(p.ref)} · recorded by ${h(p.markedBy)} ${dt(p.paidAt)}</div>`
       : `<p class="sm">${money(p.amount || 0)} to be collected by <b>${h(p.payee)}</b>. ${p.sentAt ? `Link sent ${dt(p.sentAt)} (${h(p.linkHost)}).` : 'No link sent yet.'}</p>`;
     if (iCollect && !paid) {
-      body += `<form class="form" data-f="paylink" data-v="${j.id}" data-ctx="${ctx}"><div class="g4"><label style="grid-column:span 2">Payment link (leave blank to use your saved link)<input name="link" type="url" placeholder="https://…"></label>
-        <label>Amount (£)<input name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" value="${p.amount ?? (due || '')}" required></label><label>&nbsp;<button class="btn pri" style="width:100%"><i class="ti ti-send"></i> ${p.sentAt ? 'Resend link' : 'Send link'}</button></label></div></form>
+      body += `<form class="form" data-f="paylink" data-v="${j.id}" data-ctx="${ctx}"><div class="g4"><p class="sm" style="grid-column:span 2;margin:auto 0">The customer gets the payment link set up for ${ctx === 'control' ? 'the control room' : 'your company'}, with this amount.</p>
+        <label>Amount (£)<input name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" value="${p.amount ?? (due || '')}" required></label><label>&nbsp;<button class="btn pri" style="width:100%"><i class="ti ti-send"></i> ${p.sentAt ? 'Resend link' : 'Send payment link'}</button></label></div></form>
         ${gatewayButtons(ctx)}
         <form class="form" data-f="payrecv" data-v="${j.id}" data-ctx="${ctx}" style="margin-top:8px"><div class="g4"><label style="grid-column:span 3">Payment received? Enter the reference from your payment provider<input name="ref" required maxlength="120" placeholder="ch_3PQ…"></label><label>&nbsp;<button class="btn" style="width:100%">Mark as received</button></label></div></form>`;
     }
@@ -811,7 +811,7 @@ const F = {
   }),
   paylink: async (f, v) => busy(async () => {
     const url = f.dataset.ctx === 'company' ? `/api/portal/jobs/${f.dataset.v}/paylink` : `/api/incidents/${f.dataset.v}/paylink`;
-    await api('POST', url, { link: v('link'), amount: v('amount') }); toast('Payment link sent to the customer'); await reload();
+    await api('POST', url, { amount: v('amount') }); toast('Payment link sent to the customer'); await reload();
   }),
   payrecv: async (f, v) => busy(async () => {
     const url = f.dataset.ctx === 'company' ? `/api/portal/jobs/${f.dataset.v}/payment-received` : `/api/incidents/${f.dataset.v}/payment-received`;
