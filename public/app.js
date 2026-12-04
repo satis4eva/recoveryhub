@@ -10,7 +10,7 @@ const store = { get: k => { try { return localStorage.getItem(k); } catch { retu
 const savedScale = Number(store.get('rh_scale'));
 const ym = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 const monthRange = m => { const [y, mo] = m.split('-').map(Number); return { from: new Date(y, mo - 1, 1).getTime(), to: new Date(y, mo, 1).getTime() }; };
-const S = { doc: null, invF: { month: '', companyId: '', status: '' }, repF: { preset: 'month', from: '', to: '', companyId: '', status: '' }, stmtMonth: ym(), scale: SCALES.includes(savedScale) ? savedScale : 1, cfg: null, user: null, link: null, data: {}, sel: null, ctab: 'incidents', ptab: 'alerts', sort: 'price', modal: null, busy: false, creds: null, taxi: null, geoMsg: '', otp: null };
+const S = { platOwner: 'client', doc: null, invF: { month: '', companyId: '', status: '' }, repF: { preset: 'month', from: '', to: '', companyId: '', status: '' }, stmtMonth: ym(), scale: SCALES.includes(savedScale) ? savedScale : 1, cfg: null, user: null, link: null, data: {}, sel: null, ctab: 'incidents', ptab: 'alerts', sort: 'price', modal: null, busy: false, creds: null, taxi: null, geoMsg: '', otp: null };
 let MAPS = {};
 const path = location.pathname.split('/').filter(Boolean);
 const linkKind = { q: 'alert', c: 'customer', s: 'site' }[path[0]];
@@ -38,13 +38,17 @@ async function refresh() {
     }
     if (S.ctab === 'reports') S.data.report = await api('GET', `/api/reports?${repQuery()}`);
     if (S.ctab === 'settings') S.data.settings = await api('GET', '/api/settings');
-    if (['settings', 'incidents'].includes(S.ctab)) S.data.gateways = (await api('GET', '/api/gateways')).gateways;
+    if (S.ctab === 'incidents') S.data.gwAvail = (await api('GET', '/api/gateways/available')).gateways;
+    if (S.ctab === 'platform' && S.user.isPlatform) {
+      S.data.plat = await api('GET', '/api/platform/payments');
+      S.data.gateways = (await api('GET', `/api/platform/gateways?owner=${encodeURIComponent(S.platOwner)}`)).gateways;
+    }
   } else if (S.user.role === 'company') {
     if (S.ptab === 'alerts') S.data.alerts = await api('GET', '/api/portal/alerts');
     if (S.ptab === 'jobs') S.data.jobs = await api('GET', '/api/portal/jobs');
     if (S.ptab === 'fleet') { S.data.fleet = await api('GET', '/api/portal/fleet'); S.data.me = await api('GET', '/api/portal/company'); }
     if (S.ptab === 'invoices') S.data.myInvoices = await api('GET', '/api/portal/invoices');
-    if (['fleet', 'jobs'].includes(S.ptab)) S.data.gateways = (await api('GET', '/api/gateways')).gateways;
+    if (S.ptab === 'jobs') S.data.gwAvail = (await api('GET', '/api/gateways/available')).gateways;
   } else if (S.user.role === 'driver') {
     S.data.job = (await api('GET', '/api/driver/job')).job;
     syncGps();
@@ -99,15 +103,15 @@ const hostOf = u => { try { return new URL(u).host; } catch { return u; } };
 function gatewaysCard(title) {
   const gs = S.data.gateways;
   if (!gs) return '';
-  return `<div class="card"><div class="ch"><h3>${title}</h3></div><p class="mut sm" style="margin-top:0">Connect a provider to create payment links with the exact amount and confirm payments automatically. You can save your keys now; automatic links start once the provider’s API connection is switched on. Until then, saved and pasted links work as usual.</p>
+  return `<div class="card"><div class="ch"><h3>${title}</h3></div><p class="mut sm" style="margin-top:0">Connect a provider to create payment links with the exact amount and confirm payments automatically. Keys can be saved now; automatic links start once the provider’s API connection is switched on. Until then, the saved payment link above is used.</p>
   <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px">${gs.map(g => `<div class="sigb"><div class="row"><b style="font-size:1.1rem">${h(g.name)}</b>${g.connected ? `<span class="tag ok">${g.mode === 'live' ? 'Live' : 'Test'}</span>` : '<span class="tag">Not connected</span>'}</div>
     ${g.connected ? `<p class="mut sm" style="margin:6px 0">${g.fields.filter(f => !f.secret).map(f => `${h(f.label)}: ${h(f.saved)}`).join('<br>') || 'Keys saved'}<br>Updated ${dt(g.updatedAt)}</p>` : '<p class="mut sm" style="margin:6px 0">Not connected yet</p>'}
     <div class="acts"><button class="btn sm ${g.connected ? '' : 'pri'}" data-a="gwOpen" data-p="${g.id}">${g.connected ? 'Edit keys' : `Connect ${h(g.name)}`}</button>${g.connected ? `<button class="btn sm danger" data-a="gwOff" data-p="${g.id}">Disconnect</button>` : ''}</div></div>`).join('')}</div></div>`;
 }
 
 function gatewayButtons(ctx) {
-  const on = (S.data.gateways || []).filter(g => g.connected);
-  if (!on.length) return `<p class="mut sm">Want links with the exact amount? Connect a payment gateway ${ctx === 'control' ? 'under Settings' : 'under Vehicles and drivers'}.</p>`;
+  const on = S.data.gwAvail || [];
+  if (!on.length) return '';
   return `<div class="acts" style="margin:6px 0">${on.map(g => `<button class="btn sm" data-a="gwLink" data-p="${g.id}"><i class="ti ti-link"></i> Create link with ${h(g.name)}</button>`).join('')}</div>`;
 }
 
@@ -143,10 +147,10 @@ function custPayCard(j, ctx) {
 function vControl() {
   const st = S.data.stats || {};
   const tiles = [['Active jobs', st.active], ['Awaiting quotes', st.quoting], ['On the road', st.road], ['Delivered', st.delivered]];
-  const tabs = [['incidents', 'Incidents'], ['invoices', 'Invoices'], ['reports', 'Reports'], ['companies', 'Recovery companies'], ['messages', 'Messages'], ['users', 'Users'], ['settings', 'Settings']];
+  const tabs = [['incidents', 'Incidents'], ['invoices', 'Invoices'], ['reports', 'Reports'], ['companies', 'Recovery companies'], ['messages', 'Messages'], ['users', 'Users'], ['settings', 'Settings'], ...(S.user.isPlatform ? [['platform', 'Platform']] : [])];
   return `<div class="stats">${tiles.map(([l, v]) => `<div class="stat"><span>${l}</span><b>${v || 0}</b></div>`).join('')}</div>
   <div class="subtabs">${tabs.map(([k, l]) => `<button data-a="ctab" data-v="${k}" class="${S.ctab === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-  ${({ incidents: cIncidents, invoices: cInvoices, reports: cReports, companies: cCompanies, messages: cMessages, users: cUsers, settings: cSettings })[S.ctab]()}`;
+  ${({ incidents: cIncidents, invoices: cInvoices, reports: cReports, companies: cCompanies, messages: cMessages, users: cUsers, settings: cSettings, platform: cPlatform })[S.ctab]()}`;
 }
 
 function cIncidents() {
@@ -255,10 +259,10 @@ function taxiCard(j) {
 
 function cCompanies() {
   const cs = S.data.companies || [];
-  return `<div class="card"><div class="ch"><h3>Recovery companies</h3></div>${cs.length ? `<table class="stack"><thead><tr><th>Company</th><th>Coverage</th><th>Login</th><th>Fleet</th><th class="num">Rating</th><th>Documents</th><th>Payment link</th></tr></thead><tbody>
+  return `<div class="card"><div class="ch"><h3>Recovery companies</h3></div>${cs.length ? `<table class="stack"><thead><tr><th>Company</th><th>Coverage</th><th>Login</th><th>Fleet</th><th class="num">Rating</th><th>Documents</th>${S.user.isPlatform ? '<th>Payment link</th>' : ''}</tr></thead><tbody>
   ${cs.map(c => `<tr><td><b>${h(c.name)}</b><div class="mut sm">${h(c.phone)} · alerts by ${h(c.alertChannel === 'whatsapp' ? 'WhatsApp' : 'SMS')}</div></td><td>${h(c.area || '')}</td><td>${c.loginEmail ? `${h(c.loginEmail)}<div class="mut sm">or ${h(c.login || '')}</div>` : `<code>${h(c.login || '')}</code>`}</td><td>${c.trucks} trucks · ${c.drivers} drivers</td><td class="num">${c.rating ? Number(c.rating).toFixed(1) : 'New'}</td>
   <td><button class="tag tb ${c.docsValid ? 'ok' : 'bad'}" data-a="docs" data-v="${c.id}" data-on="${c.docsValid ? 0 : 1}">${c.docsValid ? 'Valid' : 'Expired'}</button></td>
-  <td>${c.payLink ? `<span class="sm">${h(hostOf(c.payLink))}</span> <button class="tag tb ${c.payLinkDisabled ? 'bad' : 'ok'}" data-a="plDisable" data-v="${c.id}" data-on="${c.payLinkDisabled ? 0 : 1}">${c.payLinkDisabled ? 'Switched off' : 'On'}</button>` : '<span class="mut sm">Not set</span>'}</td></tr>`).join('')}</tbody></table>` : '<p class="mut">No recovery companies yet. Add the first one below.</p>'}
+  ${S.user.isPlatform ? `<td>${c.payLink ? `<span class="sm">${h(hostOf(c.payLink))}</span> <button class="tag tb ${c.payLinkDisabled ? 'bad' : 'ok'}" data-a="plDisable" data-v="${c.id}" data-on="${c.payLinkDisabled ? 0 : 1}">${c.payLinkDisabled ? 'Switched off' : 'On'}</button>` : '<span class="mut sm">Not set</span>'}</td>` : ''}</tr>`).join('')}</tbody></table>` : '<p class="mut">No recovery companies yet. Add the first one below.</p>'}
   <p class="mut sm">Tap a document status to switch it. Companies with expired documents can still quote, but can’t be awarded jobs.</p></div>
   <form class="card form" data-f="addco"><h3>Add a recovery company</h3>${S.creds?.co ? `<div class="note ok">Login created: they log in with <code>${h(S.creds.co.email)}</code> (or username <code>${h(S.creds.co.username)}</code>), temporary password <code>${h(S.creds.co.tempPassword)}</code>. ${S.cfg.messaging ? 'It has also been sent to their mobile.' : 'Messaging isn’t connected yet, so send it to them yourself.'} They’ll set their own password when they log in.</div>` : ''}
   <div class="g2"><label>Company name<input name="name" required placeholder="Hilltop Recovery"></label><label>Coverage area<input name="area" placeholder="Kingston and Epsom"></label>
@@ -278,9 +282,9 @@ function cMessages() {
 
 function cUsers() {
   const us = S.data.users || [];
-  return `<div class="card"><h3>Control room users</h3>${us.map(u => `<div class="li"><i class="ti ti-user"></i><b>${h(u.name)}</b><span class="mut">${h(u.email || u.username)}</span></div>`).join('')}</div>
+  return `<div class="card"><h3>Control room users</h3>${us.map(u => `<div class="li"><i class="ti ti-user"></i><b>${h(u.name)}</b>${u.isPlatform ? ' <span class="tag blue">Platform admin</span>' : ''}<span class="mut">${h(u.email || u.username)}</span></div>`).join('')}</div>
   <form class="card form" data-f="adduser"><h3>Add a control room user</h3>${S.creds?.user ? `<div class="note ok">Login created: <code>${h(S.creds.user.email || S.creds.user.username)}</code>${S.creds.user.email ? ` (or username <code>${h(S.creds.user.username)}</code>)` : ''}, temporary password <code>${h(S.creds.user.tempPassword)}</code>. Give it to them directly.</div>` : ''}
-  <div class="g2"><label>Name<input name="name" required></label><label>Email<input name="email" type="email" autocomplete="off"></label><label>Mobile<input name="phone" inputmode="tel"></label></div><div><button class="btn pri">Create login</button></div></form>`;
+  <div class="g2"><label>Name<input name="name" required></label><label>Email<input name="email" type="email" autocomplete="off"></label><label>Mobile<input name="phone" inputmode="tel"></label></div>${S.user.isPlatform ? '<label class="ck"><input type="checkbox" name="isPlatform" value="1"> Platform admin (DBS): can see and change payment settings</label>' : ''}<div><button class="btn pri">Create login</button></div></form>`;
 }
 
 
@@ -381,6 +385,21 @@ function cReports() {
   ${d.jobs.length > 200 ? `<p class="mut sm">Showing the latest 200. The CSV has all ${d.jobs.length}.</p>` : ''}` : '<p class="mut">No jobs in this period.</p>'}</div>`;
 }
 
+function cPlatform() {
+  const d = S.data.plat;
+  if (!d) return '<div class="empty">Loading…</div>';
+  const isClient = S.platOwner === 'client';
+  const co = isClient ? null : d.companies.find(c => `company:${c.id}` === S.platOwner);
+  const current = isClient ? d.clientPayLink : co?.payLink || '';
+  return `<div class="card"><div class="ch"><h3>Platform: payment settings</h3><span class="tag blue">Only platform admins see this</span></div>
+  <p class="mut sm" style="margin-top:0">Set the payment link and payment gateway for the control room and for each recovery company. They can use these on jobs, but can’t see or change them.</p>
+  <label style="max-width:420px">Account<select data-ch="platOwner"><option value="client" ${isClient ? 'selected' : ''}>${h(d.clientName)} (control room)</option>${d.companies.map(c => `<option value="company:${c.id}" ${S.platOwner === `company:${c.id}` ? 'selected' : ''}>${h(c.name)}</option>`).join('')}</select></label></div>
+  <form class="card form" data-f="platLink"><h3>Payment link for ${h(isClient ? d.clientName : co?.name || '')}</h3><p class="mut sm" style="margin-top:0">Sent to customers when ${isClient ? 'the control room collects' : 'this company collects'} payment. Any secure https link: Stripe, SumUp, Square, DPayments and so on.</p>
+  <div class="g4"><label style="grid-column:span 3">Payment link<input name="link" type="url" value="${h(current)}" placeholder="https://…"></label><label>&nbsp;<button class="btn pri" style="width:100%">Save link</button></label></div>
+  ${co?.payLink ? `<div class="acts"><span class="sm">Link is <b>${co.payLinkDisabled ? 'switched off' : 'on'}</b> for this company.</span><button type="button" class="btn sm" data-a="plDisable" data-v="${co.id}" data-on="${co.payLinkDisabled ? 0 : 1}">${co.payLinkDisabled ? 'Switch on' : 'Switch off'}</button></div>` : ''}</form>
+  ${gatewaysCard(`Payment gateways for ${h(isClient ? d.clientName : co?.name || '')}`)}`;
+}
+
 function cSettings() {
   const st = S.data.settings;
   if (!st) return '<div class="empty">Loading…</div>';
@@ -388,9 +407,8 @@ function cSettings() {
   <div class="g2"><label>Company name<input name="billName" required value="${h(st.billName)}" placeholder="Acme Assist Ltd"></label><label>VAT number<input name="billVat" value="${h(st.billVat)}" placeholder="GB123456789"></label>
   <label>Billing address<textarea name="billAddress" rows="3" required>${h(st.billAddress)}</textarea></label>
   <div class="g2"><label>Payment terms (days)<input name="paymentTermsDays" type="number" min="0" max="365" required value="${h(st.paymentTermsDays)}"></label><label>VAT rate (%)<input name="vatRate" type="number" min="0" max="100" step="0.5" required value="${h(st.vatRate)}"></label></div></div>
-  <label>Your payment link (sent to customers when the control room collects)<input name="clientPayLink" type="url" value="${h(st.clientPayLink || '')}" placeholder="https://buy.stripe.com/…  or your DPayments link"></label>
   <label>Self-billing wording on invoices<textarea name="invoiceNote" rows="3">${h(st.invoiceNote)}</textarea></label>
-  <p class="mut sm">Self-billing needs a written agreement with each recovery company, and HMRC has rules on what the invoice must say. Check the wording with your accountant.</p><div><button class="btn pri">Save billing details</button></div></form>${gatewaysCard('Your payment gateways')}`;
+  <p class="mut sm">Self-billing needs a written agreement with each recovery company, and HMRC has rules on what the invoice must say. Check the wording with your accountant.</p><div><button class="btn pri">Save billing details</button></div></form>`;
 }
 
 // ---------- recovery company portal ----------
@@ -457,8 +475,7 @@ function pFleet() {
   <form class="form" data-f="adddriver" style="margin-top:12px"><div class="g2"><label>Name<input name="name" required placeholder="Jo Turner"></label><label>Mobile<input name="phone" required inputmode="tel" placeholder="07700 900444"></label><label style="grid-column:1/-1">Email (optional, for logging in)<input name="email" type="email" autocomplete="off" placeholder="jo@hilltoprecovery.co.uk"></label></div><div><button class="btn">Add driver</button></div></form>
   <p class="mut sm">Each driver gets their own login and sees only the jobs assigned to them.</p></div></div>
   <form class="card form" data-f="codetails"><h3>Company details for invoices</h3><p class="mut sm">These appear on the self-billed invoices the control room issues to you. VAT is added only if you give a VAT number.</p>
-  <div class="g2"><label>Business address<textarea name="address" rows="2">${h(S.data.me?.address || '')}</textarea></label><label>VAT number (leave blank if not VAT registered)<input name="vatNumber" value="${h(S.data.me?.vatNumber || '')}" placeholder="GB123456789"></label>
-  <label style="grid-column:1/-1">Your payment link (used when the control room asks you to collect from the customer)<input name="payLink" type="url" value="${h(S.data.me?.payLink || '')}" placeholder="https://buy.stripe.com/…  or your SumUp, Square or DPayments link"></label></div>${S.data.me?.payLinkDisabled ? '<div class="note bad sm">The control room has switched off payment links for your company. Contact them.</div>' : ''}<div><button class="btn">Save details</button></div></form>${gatewaysCard('Your payment gateway')}`;
+  <div class="g2"><label>Business address<textarea name="address" rows="2">${h(S.data.me?.address || '')}</textarea></label><label>VAT number (leave blank if not VAT registered)<input name="vatNumber" value="${h(S.data.me?.vatNumber || '')}" placeholder="GB123456789"></label></div><div><button class="btn">Save details</button></div></form>`;
 }
 
 // ---------- driver app ----------
@@ -637,7 +654,7 @@ async function setPin(lat, lng) {
 
 const A = {
   gwOpen: d => { S.modal = { kind: 'gateway', p: d.p }; render(); },
-  gwOff: d => busy(async () => { await api('POST', `/api/gateways/${d.p}/disconnect`); toast('Disconnected'); await reload(); }),
+  gwOff: d => busy(async () => { await api('POST', `/api/platform/gateways/${d.p}/disconnect`, { owner: S.platOwner }); toast('Disconnected'); await reload(); }),
   gwLink: d => busy(async () => { await api('POST', `/api/gateways/${d.p}/create-link`); }),
   plDisable: d => busy(async () => { await api('POST', `/api/companies/${d.v}/paylink-disabled`, { disabled: d.on === '1' }); toast(d.on === '1' ? 'Payment link switched off' : 'Payment link switched on'); await reload(); }),
   makeInv: d => busy(async () => { const r = await api('POST', `/api/incidents/${d.v}/invoice`); toast(`Invoice ${r.number} created`); await reload(); }),
@@ -780,10 +797,11 @@ const A = {
 };
 
 const F = {
+  platLink: async (f, v) => busy(async () => { await api('POST', '/api/platform/paylink', { owner: S.platOwner, link: v('link') }); toast('Payment link saved'); await reload(); }),
   gateway: async (f, v, fd) => busy(async () => {
     const fields = {};
     for (const [k, val] of fd.entries()) if (k.startsWith('f_') && String(val).trim()) fields[k.slice(2)] = String(val).trim();
-    await api('POST', `/api/gateways/${f.dataset.p}`, { mode: v('mode'), fields });
+    await api('POST', `/api/platform/gateways/${f.dataset.p}`, { owner: S.platOwner, mode: v('mode'), fields });
     S.modal = null; toast('Keys saved'); await reload();
   }, '#rerr'),
   collector: async (f, v) => busy(async () => {
@@ -817,7 +835,7 @@ const F = {
     S.sel = r.id; await reload();
   }),
   addco: async (f, v, fd) => busy(async () => { const r = await api('POST', '/api/companies', Object.fromEntries(fd)); S.creds = { co: r }; await reload(); }),
-  adduser: async (f, v, fd) => busy(async () => { const r = await api('POST', '/api/users', Object.fromEntries(fd)); S.creds = { user: r }; await reload(); }),
+  adduser: async (f, v, fd) => busy(async () => { const r = await api('POST', '/api/users', { ...Object.fromEntries(fd), isPlatform: fd.get('isPlatform') === '1' }); S.creds = { user: r }; await reload(); }),
   quote: async (f, v, fd) => busy(async () => {
     const body = Object.fromEntries(fd);
     if (f.dataset.via === 'link') await api('POST', `/api/link/${linkToken}/quote`, body);
@@ -895,6 +913,7 @@ document.addEventListener('change', async e => {
     await reload();
     return;
   }
+  if (t.dataset.ch === 'platOwner') { S.platOwner = t.value; await busy(reload); return; }
   if (t.dataset.ch === 'invF') { S.invF[t.dataset.k] = t.value; await busy(reload); return; }
   if (t.dataset.ch === 'repF') { S.repF[t.dataset.k] = t.value; await busy(reload); return; }
   if (t.dataset.ch === 'assignDriver') await busy(async () => { await api('POST', `/api/portal/jobs/${t.dataset.v}/assign`, { driverId: t.value ? Number(t.value) : null }); toast('Driver assigned and sent the job'); await reload(); });

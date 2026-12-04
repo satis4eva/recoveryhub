@@ -26,7 +26,7 @@ async function loadUser(ctx) {
   if (!p) fail(401, 'Please log in');
   const u = await db.get('SELECT * FROM users WHERE id = ? AND active = 1', [p.uid]);
   if (!u) fail(401, 'Please log in');
-  return { id: u.id, role: u.role, companyId: u.company_id, name: u.name, phone: u.phone, email: u.email, mustChange: !!u.must_change_password };
+  return { id: u.id, role: u.role, companyId: u.company_id, name: u.name, phone: u.phone, email: u.email, isPlatform: !!u.is_platform, mustChange: !!u.must_change_password };
 }
 export const as = (roles, fn) => async ctx => {
   ctx.user = await loadUser(ctx);
@@ -35,6 +35,8 @@ export const as = (roles, fn) => async ctx => {
 };
 export const control = fn => as(['control'], fn);
 export const company = fn => as(['company'], fn);
+// DBS platform admins: control room users with the platform flag. Only they see payment settings.
+export const platform = fn => as(['control'], ctx => { if (!ctx.user.isPlatform) fail(403, 'Only the platform admin can do this'); return fn(ctx); });
 const driver = fn => as(['driver'], fn);
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -70,7 +72,7 @@ router.post('/api/login', async ({ req, body }) => {
   const co = await getCompany(u.company_id);
   return {
     token: signToken({ uid: u.id }),
-    user: { id: u.id, name: u.name, role: u.role, companyId: u.company_id, companyName: co?.name || null, mustChangePassword: !!u.must_change_password },
+    user: { id: u.id, name: u.name, role: u.role, companyId: u.company_id, companyName: co?.name || null, isPlatform: !!u.is_platform, mustChangePassword: !!u.must_change_password },
   };
 });
 
@@ -207,7 +209,7 @@ router.post('/api/changes/:id/decide', control(async ({ params, body, user }) =>
 
 router.get('/api/vehicle/:reg', control(async ({ params }) => lookupVehicle(params.reg)));
 
-router.get('/api/companies', control(async () => {
+router.get('/api/companies', control(async ({ user }) => {
   const rows = await db.all(`SELECT c.*,
       (SELECT COUNT(*) FROM trucks t WHERE t.company_id = c.id AND t.active = 1) AS trucks,
       (SELECT COUNT(*) FROM users u WHERE u.company_id = c.id AND u.role = 'driver' AND u.active = 1) AS drivers,
@@ -216,7 +218,7 @@ router.get('/api/companies', control(async () => {
     FROM companies c ORDER BY c.name`);
   return rows.map(c => ({
     id: c.id, name: c.name, area: c.area, phone: c.phone, alertChannel: c.alert_channel, docsValid: !!c.docs_valid,
-    docsExpiry: c.docs_expiry, address: c.address, vatNumber: c.vat_number, payLink: c.pay_link, payLinkDisabled: !!c.pay_link_disabled, rating: c.rating, active: !!c.active, trucks: Number(c.trucks), drivers: Number(c.drivers), login: c.login, loginEmail: c.login_email,
+    docsExpiry: c.docs_expiry, address: c.address, vatNumber: c.vat_number, ...(user.isPlatform ? { payLink: c.pay_link, payLinkDisabled: !!c.pay_link_disabled } : {}), rating: c.rating, active: !!c.active, trucks: Number(c.trucks), drivers: Number(c.drivers), login: c.login, loginEmail: c.login_email,
   }));
 }));
 
@@ -253,7 +255,7 @@ router.get('/api/messages', control(async () =>
     .map(m => ({ id: m.id, ref: m.ref, to: m.to_name, phone: m.to_phone, channel: m.channel, body: m.body, link: m.link, status: m.status, error: m.error, at: m.created_at }))));
 
 router.get('/api/users', control(async () =>
-  (await db.all("SELECT id, name, username, email, phone, active FROM users WHERE role = 'control' ORDER BY name")).map(u => ({ ...u, active: !!u.active }))));
+  (await db.all("SELECT id, name, username, email, phone, active, is_platform FROM users WHERE role = 'control' ORDER BY name")).map(u => ({ ...u, active: !!u.active, isPlatform: !!u.is_platform }))));
 
 router.post('/api/users', control(async ({ body, user }) => {
   const name = clean.str(body.name, 120);
@@ -261,7 +263,8 @@ router.post('/api/users', control(async ({ body, user }) => {
   const email = await cleanEmail(body.email, false);
   const username = await uniqueUsername(body.username || name);
   const pw = tempPassword();
-  await insert('users', { role: 'control', name, username, email, phone: clean.str(body.phone, 40), password_hash: await hashPassword(pw), must_change_password: 1, created_at: now() });
+  if (body.isPlatform && !user.isPlatform) fail(403, 'Only the platform admin can create platform admins');
+  await insert('users', { role: 'control', is_platform: body.isPlatform && user.isPlatform ? 1 : 0, name, username, email, phone: clean.str(body.phone, 40), password_hash: await hashPassword(pw), must_change_password: 1, created_at: now() });
   await audit(null, user.name, `Added control room user ${name}`);
   return { username, email, tempPassword: pw };
 }));

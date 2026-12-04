@@ -2,7 +2,7 @@
 // Jobs and spend report. Payment itself happens outside the app; invoices are marked paid or voided.
 import { db, insert, update } from './db.js';
 import { fail } from './http.js';
-import { router, as, control, company } from './routes.js';
+import { router, as, control, company, platform } from './routes.js';
 import { now, audit, getIncident, getCompany, num, clean } from './core.js';
 
 const DEFAULTS = {
@@ -20,7 +20,7 @@ export async function getSettings() {
   return out;
 }
 
-async function setSetting(name, value) {
+export async function setSetting(name, value) {
   const ex = await db.get('SELECT id FROM settings WHERE name = ?', [name]);
   if (ex) await update('settings', ex.id, { value });
   else await insert('settings', { name, value });
@@ -85,7 +85,11 @@ async function loadInvoice(id, user) {
 }
 
 // ---------- settings ----------
-router.get('/api/settings', control(async () => getSettings()));
+router.get('/api/settings', control(async ({ user }) => {
+  const st = await getSettings();
+  if (!user.isPlatform) delete st.clientPayLink;
+  return st;
+}));
 
 router.post('/api/settings', control(async ({ body, user }) => {
   const terms = Math.round(Number(body.paymentTermsDays));
@@ -98,9 +102,10 @@ router.post('/api/settings', control(async ({ body, user }) => {
   await setSetting('paymentTermsDays', String(terms));
   await setSetting('vatRate', String(rate));
   await setSetting('invoiceNote', clean.text(body.invoiceNote) || DEFAULTS.invoiceNote);
-  await setSetting('clientPayLink', checkPayLink(body.clientPayLink) || '');
   await audit(null, user.name, 'Updated billing settings');
-  return getSettings();
+  const st = await getSettings();
+  if (!user.isPlatform) delete st.clientPayLink;
+  return st;
 }));
 
 router.post('/api/companies/:id/details', control(async ({ params, body, user }) => {
@@ -113,12 +118,11 @@ router.post('/api/companies/:id/details', control(async ({ params, body, user })
 
 router.get('/api/portal/company', company(async ({ user }) => {
   const co = await getCompany(user.companyId);
-  return { name: co.name, address: co.address, vatNumber: co.vat_number, phone: co.phone, payLink: co.pay_link, payLinkDisabled: !!co.pay_link_disabled };
+  return { name: co.name, address: co.address, vatNumber: co.vat_number, phone: co.phone };
 }));
 
 router.post('/api/portal/company', company(async ({ body, user }) => {
   const row = { address: clean.str(body.address), vat_number: clean.str(body.vatNumber, 40) };
-  if (body.payLink !== undefined) row.pay_link = checkPayLink(body.payLink);
   await update('companies', user.companyId, row);
   await audit(null, user.name, 'Updated company details');
   return { ok: true };
@@ -362,7 +366,7 @@ async function companyPayJob(user, id) {
 router.post('/api/portal/jobs/:id/paylink', company(async ({ params, body, user }) => {
   const inc = await companyPayJob(user, params.id);
   const co = await getCompany(user.companyId);
-  if (co.pay_link_disabled) fail(403, 'The control room has switched off payment links for your company. Contact them.');
+  if (co.pay_link_disabled) fail(403, 'Payment links are switched off for your company. Contact the platform admin.');
   await sendPayLink(inc, body, co.pay_link || null, co.name, user.name);
   return { ok: true };
 }));
@@ -372,7 +376,7 @@ router.post('/api/portal/jobs/:id/payment-received', company(async ({ params, bo
   return { ok: true };
 }));
 
-router.post('/api/companies/:id/paylink-disabled', control(async ({ params, body, user }) => {
+router.post('/api/companies/:id/paylink-disabled', platform(async ({ params, body, user }) => {
   const co = await getCompany(Number(params.id));
   if (!co) fail(404, 'Company not found');
   await update('companies', co.id, { pay_link_disabled: body.disabled ? 1 : 0 });

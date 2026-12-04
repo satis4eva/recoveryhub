@@ -16,6 +16,7 @@ export async function migrate({ quiet = false } = {}) {
   await addColumnIfMissing('companies', 'address', 'VARCHAR(255) NULL');
   await addColumnIfMissing('companies', 'vat_number', 'VARCHAR(40) NULL');
   await addColumnIfMissing('companies', 'pay_link', 'VARCHAR(500) NULL');
+  await addColumnIfMissing('users', 'is_platform', 'INT NOT NULL DEFAULT 0');
   await addColumnIfMissing('companies', 'pay_link_disabled', 'INT NOT NULL DEFAULT 0');
   for (const [c, t] of [['pay_collector', 'VARCHAR(20) NULL'], ['pay_amount', 'DECIMAL(10,2) NULL'], ['pay_link', 'VARCHAR(500) NULL'],
     ['pay_link_sent_at', 'BIGINT NULL'], ['pay_status', 'VARCHAR(20) NULL'], ['pay_ref', 'VARCHAR(120) NULL'], ['pay_paid_at', 'BIGINT NULL'], ['pay_marked_by', 'VARCHAR(160) NULL']]) {
@@ -32,6 +33,10 @@ export async function migrate({ quiet = false } = {}) {
       password_hash: await hashPassword(config.admin.password), must_change_password: 0, created_at: Date.now(),
     });
     if (!quiet) console.log(`Created control room login "${config.admin.username}"`);
+  }
+  const platform = await db.get('SELECT COUNT(*) AS n FROM users WHERE is_platform = 1');
+  if (!Number(platform.n)) {
+    await db.run("UPDATE users SET is_platform = 1 WHERE role = 'control' AND username = ?", [config.admin.username.toLowerCase()]);
   }
   if (!quiet) console.log('Database is up to date');
 }

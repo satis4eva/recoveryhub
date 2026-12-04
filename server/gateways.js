@@ -5,7 +5,8 @@ import crypto from 'node:crypto';
 import { db, insert, update } from './db.js';
 import { config } from './config.js';
 import { fail } from './http.js';
-import { router, as } from './routes.js';
+import { router, as, platform } from './routes.js';
+import { getSettings, setSetting, checkPayLink } from './billing.js';
 import { now, audit, clean } from './core.js';
 
 export const PROVIDERS = {
@@ -31,7 +32,18 @@ export function decrypt(s) {
 }
 const mask = v => (v ? `••••${String(v).slice(-4)}` : '');
 
-const owner = user => (user.role === 'company' ? { type: 'company', id: user.companyId } : { type: 'client', id: 0 });
+// Which account a request is about. Platform admins pass owner=client or owner=company:<id>.
+// Control room and company users only ever act for themselves (client, or their own company).
+async function ownerFrom(req) {
+  const o = String(req || 'client');
+  if (o === 'client') return { type: 'client', id: 0, name: 'Control room' };
+  const m = /^company:(\d+)$/.exec(o);
+  if (!m) fail(400, 'Unknown account');
+  const co = await db.get('SELECT id, name FROM companies WHERE id = ?', [Number(m[1])]);
+  if (!co) fail(404, 'Company not found');
+  return { type: 'company', id: co.id, name: co.name };
+}
+const self = user => (user.role === 'company' ? { type: 'company', id: user.companyId } : { type: 'client', id: 0 });
 
 export async function listGateways(ownerType, ownerId) {
   const rows = await db.all('SELECT * FROM gateways WHERE owner_type = ? AND owner_id = ?', [ownerType, ownerId]);
@@ -45,15 +57,16 @@ export async function listGateways(ownerType, ownerId) {
   });
 }
 
-router.get('/api/gateways', as(['control', 'company'], async ({ user }) => {
-  const o = owner(user);
-  return { gateways: await listGateways(o.type, o.id) };
+// ---------- platform admin: manage gateways and payment links for any account ----------
+router.get('/api/platform/gateways', platform(async ({ query }) => {
+  const o = await ownerFrom(query.owner);
+  return { owner: o, gateways: await listGateways(o.type, o.id) };
 }));
 
-router.post('/api/gateways/:provider', as(['control', 'company'], async ({ params, body, user }) => {
+router.post('/api/platform/gateways/:provider', platform(async ({ params, body, user }) => {
   const p = PROVIDERS[params.provider];
   if (!p) fail(404, 'Unknown payment provider');
-  const o = owner(user);
+  const o = await ownerFrom(body.owner);
   const existing = await db.get('SELECT * FROM gateways WHERE owner_type = ? AND owner_id = ? AND provider = ?', [o.type, o.id, params.provider]);
   const old = existing ? decrypt(existing.secret_enc) : {};
   const values = {};
@@ -67,26 +80,50 @@ router.post('/api/gateways/:provider', as(['control', 'company'], async ({ param
   const row = { mode, secret_enc: encrypt(values), public_info: JSON.stringify(pub), updated_at: now() };
   if (existing) await update('gateways', existing.id, row);
   else await insert('gateways', { owner_type: o.type, owner_id: o.id, provider: params.provider, created_at: now(), ...row });
-  await audit(null, user.name, `${existing ? 'Updated' : 'Connected'} ${p.name} payment gateway (${mode} mode)`);
+  await audit(null, user.name, `${existing ? 'Updated' : 'Connected'} ${p.name} payment gateway for ${o.name} (${mode} mode)`);
   return { ok: true };
 }));
 
-router.post('/api/gateways/:provider/disconnect', as(['control', 'company'], async ({ params, user }) => {
+router.post('/api/platform/gateways/:provider/disconnect', platform(async ({ params, body, user }) => {
   const p = PROVIDERS[params.provider];
   if (!p) fail(404, 'Unknown payment provider');
-  const o = owner(user);
+  const o = await ownerFrom(body.owner);
   const r = await db.run('DELETE FROM gateways WHERE owner_type = ? AND owner_id = ? AND provider = ?', [o.type, o.id, params.provider]);
   if (!r.changes) fail(404, 'Not connected');
-  await audit(null, user.name, `Disconnected ${p.name} payment gateway`);
+  await audit(null, user.name, `Disconnected ${p.name} payment gateway for ${o.name}`);
   return { ok: true };
+}));
+
+router.get('/api/platform/payments', platform(async () => {
+  const st = await getSettings();
+  const cos = await db.all('SELECT id, name, pay_link, pay_link_disabled FROM companies ORDER BY name');
+  return {
+    clientName: st.billName || 'Control room', clientPayLink: st.clientPayLink || '',
+    companies: cos.map(c => ({ id: c.id, name: c.name, payLink: c.pay_link || '', payLinkDisabled: !!c.pay_link_disabled })),
+  };
+}));
+
+router.post('/api/platform/paylink', platform(async ({ body, user }) => {
+  const o = await ownerFrom(body.owner);
+  const link = checkPayLink(body.link);
+  if (o.type === 'client') await setSetting('clientPayLink', link || '');
+  else await update('companies', o.id, { pay_link: link });
+  await audit(null, user.name, `${link ? 'Set' : 'Removed'} the payment link for ${o.name}`);
+  return { ok: true };
+}));
+
+// ---------- control room and companies: which gateways they can use on jobs (names only) ----------
+router.get('/api/gateways/available', as(['control', 'company'], async ({ user }) => {
+  const o = self(user);
+  return { gateways: (await listGateways(o.type, o.id)).filter(g => g.connected).map(g => ({ id: g.id, name: g.name })) };
 }));
 
 // Placeholder for automatic links: confirms the gateway is connected, then explains the adapter isn't switched on yet.
 router.post('/api/gateways/:provider/create-link', as(['control', 'company'], async ({ params, user }) => {
   const p = PROVIDERS[params.provider];
   if (!p) fail(404, 'Unknown payment provider');
-  const o = owner(user);
+  const o = self(user);
   const r = await db.get('SELECT id FROM gateways WHERE owner_type = ? AND owner_id = ? AND provider = ?', [o.type, o.id, params.provider]);
-  if (!r) fail(409, `Connect ${p.name} first`);
-  fail(501, `Your ${p.name} keys are saved. Automatic ${p.name} links start working once its API connection is switched on. For now, send your saved link or paste one.`);
+  if (!r) fail(409, `${p.name} isn’t connected`);
+  fail(501, `Automatic ${p.name} links start working once its API connection is switched on. For now, send the saved link or paste one.`);
 }));

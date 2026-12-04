@@ -275,8 +275,9 @@ test('customer payment links: collector per job, own links, received with refere
   assert.equal((await api('POST', `/api/portal/jobs/${inc.id}/paylink`, { amount: 90 }, S.company)).status, 409, 'collector not chosen yet');
   await ok(api('POST', `/api/incidents/${inc.id}/collector`, { collector: 'company', amount: 108 }, S.admin));
   assert.equal((await api('POST', `/api/portal/jobs/${inc.id}/paylink`, {}, S.company)).status, 400, 'no link saved');
-  assert.equal((await api('POST', '/api/portal/company', { payLink: 'http://pay.example/swift' }, S.company)).status, 400, 'https only');
-  await ok(api('POST', '/api/portal/company', { address: '2 Depot Rd, Surrey', vatNumber: 'GB987654321', payLink: 'https://pay.example/swift' }, S.company));
+  assert.equal((await api('POST', '/api/platform/paylink', { owner: `company:${S.coId}`, link: 'http://pay.example/swift' }, S.admin)).status, 400, 'https only');
+  assert.equal((await api('POST', '/api/platform/paylink', { owner: `company:${S.coId}`, link: 'https://pay.example/swift' }, S.company)).status, 403, 'companies cannot set links');
+  await ok(api('POST', '/api/platform/paylink', { owner: `company:${S.coId}`, link: 'https://pay.example/swift' }, S.admin));
   assert.equal((await api('POST', `/api/incidents/${inc.id}/paylink`, { amount: 108 }, S.admin)).status, 409, 'control room is not the collector');
   await ok(api('POST', `/api/portal/jobs/${inc.id}/paylink`, {}, S.company));
 
@@ -303,8 +304,8 @@ test('customer payment links: collector per job, own links, received with refere
   // control room collects on the delivered, invoiced job
   assert.equal((await api('POST', `/api/incidents/${S.inc}/collector`, { collector: 'company' }, S.admin)).status, 409, 'void the invoice first');
   await ok(api('POST', `/api/incidents/${S.inc}/collector`, { collector: 'client', amount: 210 }, S.admin));
-  assert.equal((await api('POST', '/api/settings', { billName: 'Acme Assist Ltd', billAddress: '1 High St, London', paymentTermsDays: 30, vatRate: 20, clientPayLink: 'javascript:alert(1)' }, S.admin)).status, 400);
-  await ok(api('POST', '/api/settings', { billName: 'Acme Assist Ltd', billAddress: '1 High St, London', billVat: 'GB123456789', paymentTermsDays: 30, vatRate: 20, clientPayLink: 'https://pay.example/acme' }, S.admin));
+  assert.equal((await api('POST', '/api/platform/paylink', { owner: 'client', link: 'javascript:alert(1)' }, S.admin)).status, 400);
+  await ok(api('POST', '/api/platform/paylink', { owner: 'client', link: 'https://pay.example/acme' }, S.admin));
   await ok(api('POST', `/api/incidents/${S.inc}/paylink`, {}, S.admin));
   await ok(api('POST', `/api/incidents/${S.inc}/payment-received`, { ref: 'ACME-1' }, S.admin));
 
@@ -314,26 +315,48 @@ test('customer payment links: collector per job, own links, received with refere
   assert.equal(rep.jobs.find(j => j.id === inc.id).collector, 'company');
 });
 
-test('payment gateway connections: encrypted, masked, per owner', async () => {
-  const g0 = await ok(api('GET', '/api/gateways', null, S.admin));
+test('payment settings are for the platform admin only', async () => {
+  const u = await ok(api('POST', '/api/users', { name: 'Archer Agent', email: 'agent@archer.example' }, S.admin));
+  const archer = await login('agent@archer.example', u.tempPassword);
+  assert.equal((await api('POST', '/api/users', { name: 'Sneaky', isPlatform: true }, archer)).status, 403);
+  const me = await ok(api('GET', '/api/me', null, archer));
+  assert.equal(me.isPlatform, false);
+  assert.equal((await ok(api('GET', '/api/me', null, S.admin))).isPlatform, true);
+  for (const [m, path] of [['GET', '/api/platform/payments'], ['GET', '/api/platform/gateways?owner=client'], ['POST', '/api/platform/paylink'], ['POST', '/api/platform/gateways/stripe'], ['POST', `/api/companies/${S.coId}/paylink-disabled`]]) {
+    assert.equal((await api(m, path, m === 'POST' ? {} : null, archer)).status, 403, path);
+  }
+  assert.equal((await ok(api('GET', '/api/settings', null, archer))).clientPayLink, undefined, 'link hidden from Archer');
+  assert.equal((await ok(api('GET', '/api/settings', null, S.admin))).clientPayLink, 'https://pay.example/acme');
+  const cos = await ok(api('GET', '/api/companies', null, archer));
+  assert.equal(cos[0].payLink, undefined);
+  assert.equal((await api('GET', '/api/platform/payments', null, S.company)).status, 403);
+  const plat = await ok(api('GET', '/api/platform/payments', null, S.admin));
+  assert.equal(plat.clientPayLink, 'https://pay.example/acme');
+  assert.equal(plat.companies.find(c => c.id === S.coId).payLink, 'https://pay.example/swift');
+});
+
+test('payment gateways: managed by the platform admin, encrypted, masked, per account', async () => {
+  const g0 = await ok(api('GET', '/api/platform/gateways?owner=client', null, S.admin));
   assert.deepEqual(g0.gateways.map(g => g.id), ['dpayments', 'stripe', 'sumup', 'square', 'paypal']);
-  assert.equal((await api('POST', '/api/gateways/stripe', { fields: { secretKey: 'sk_test_123456' } }, S.admin)).status, 400, 'all fields needed');
-  await ok(api('POST', '/api/gateways/stripe', { mode: 'test', fields: { secretKey: 'sk_test_123456', webhookSecret: 'whsec_abcdef' } }, S.admin));
-  await ok(api('POST', '/api/gateways/dpayments', { mode: 'live', fields: { merchantId: 'M-42', apiKey: 'key-9999', apiSecret: 'sec-8888' } }, S.company));
-  const g1 = await ok(api('GET', '/api/gateways', null, S.admin));
+  assert.equal((await api('POST', '/api/platform/gateways/stripe', { owner: 'client', fields: { secretKey: 'sk_test_123456' } }, S.admin)).status, 400, 'all fields needed');
+  await ok(api('POST', '/api/platform/gateways/stripe', { owner: 'client', mode: 'test', fields: { secretKey: 'sk_test_123456', webhookSecret: 'whsec_abcdef' } }, S.admin));
+  await ok(api('POST', '/api/platform/gateways/dpayments', { owner: `company:${S.coId}`, mode: 'live', fields: { merchantId: 'M-42', apiKey: 'key-9999', apiSecret: 'sec-8888' } }, S.admin));
+  const g1 = await ok(api('GET', '/api/platform/gateways?owner=client', null, S.admin));
   const stripe = g1.gateways.find(g => g.id === 'stripe');
   assert.equal(stripe.connected, true);
   assert.equal(stripe.fields[0].saved, '••••3456', 'secret masked');
-  assert.equal(g1.gateways.find(g => g.id === 'dpayments').connected, false, 'company gateway not visible to control room');
+  assert.equal(g1.gateways.find(g => g.id === 'dpayments').connected, false, 'company gateway kept separate');
   const raw = await db.get("SELECT secret_enc FROM gateways WHERE provider = 'stripe'");
   assert.ok(!raw.secret_enc.includes('sk_test'), 'stored encrypted');
-  const gc = await ok(api('GET', '/api/gateways', null, S.company));
+  const gc = await ok(api('GET', `/api/platform/gateways?owner=company:${S.coId}`, null, S.admin));
   assert.equal(gc.gateways.find(g => g.id === 'dpayments').fields[0].saved, 'M-42');
-  // keep existing secrets when fields are left blank
-  await ok(api('POST', '/api/gateways/stripe', { mode: 'live', fields: {} }, S.admin));
+  assert.deepEqual((await ok(api('GET', '/api/gateways/available', null, S.company))).gateways, [{ id: 'dpayments', name: 'DPayments' }]);
+  assert.deepEqual((await ok(api('GET', '/api/gateways/available', null, S.admin))).gateways, [{ id: 'stripe', name: 'Stripe' }]);
+  await ok(api('POST', '/api/platform/gateways/stripe', { owner: 'client', mode: 'live', fields: {} }, S.admin));
   assert.equal((await api('POST', '/api/gateways/stripe/create-link', {}, S.admin)).status, 501);
+  assert.equal((await api('POST', '/api/gateways/dpayments/create-link', {}, S.company)).status, 501);
   assert.equal((await api('POST', '/api/gateways/sumup/create-link', {}, S.admin)).status, 409);
-  await ok(api('POST', '/api/gateways/stripe/disconnect', {}, S.admin));
-  assert.equal((await ok(api('GET', '/api/gateways', null, S.admin))).gateways.find(g => g.id === 'stripe').connected, false);
-  assert.equal((await api('GET', '/api/gateways', null, S.driver)).status, 403);
+  await ok(api('POST', '/api/platform/gateways/stripe/disconnect', { owner: 'client' }, S.admin));
+  assert.equal((await ok(api('GET', '/api/platform/gateways?owner=client', null, S.admin))).gateways.find(g => g.id === 'stripe').connected, false);
+  assert.equal((await api('GET', '/api/gateways/available', null, S.driver)).status, 403);
 });
